@@ -1,10 +1,14 @@
 // 口調（output style）の選択状態と、agy 向けの生成物 GEMINI.md を扱う。
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
+	type Stats,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -126,10 +130,21 @@ function styleName(ctx: Context, id: string): string {
 	for (const line of splitFrontmatter(text).frontmatter) {
 		const match = /^name:\s*(.*)$/.exec(line);
 		if (!match?.[1]) continue;
-		const value = match[1].trim().replace(/^(["'])(.*)\1$/, "$2");
+		const value = yamlScalar(match[1]);
 		if (value) return value;
 	}
 	return id;
+}
+
+/**
+ * frontmatter の 1 行の値を文字列として読む。
+ * 前後の引用符（' か "）は外す。引用符で囲まれていない値は ` #` 以降を YAML のコメントとして除く。
+ */
+function yamlScalar(raw: string): string {
+	const value = raw.trim();
+	const quoted = /^(["'])(.*)\1$/.exec(value);
+	if (quoted) return quoted[2] ?? "";
+	return value.replace(/\s#.*$/, "").trim();
 }
 
 /** id に対応する Claude の outputStyle。 */
@@ -137,7 +152,7 @@ function claudeOutputStyle(ctx: Context, id: string): string {
 	return id === NONE ? CLAUDE_DEFAULT_STYLE : styleName(ctx, id);
 }
 
-// ---- render ----
+// ---- GEMINI.md の生成 ----
 
 /** GEMINI.md の中身。既存 agy-style と同じ形にする。 */
 function geminiMdText(styleText: string): string {
@@ -163,17 +178,41 @@ function renderGeminiMd(
 		removeGeminiMd(path, report);
 		return;
 	}
-	const text = geminiMdText(readFileSync(source, "utf8"));
-	if (readTextOrNull(path) === text) return;
+	writeGeminiMd(path, geminiMdText(readFileSync(source, "utf8")), report);
+}
+
+/**
+ * GEMINI.md を、同じディレクトリの一時ファイルに書いてから rename で置き換える。
+ * 既存がリンクの場合はリンク自体を置き換え、リンク先は上書きしない。
+ */
+function writeGeminiMd(path: string, text: string, report: Reporter): void {
+	const current = lstatOrNull(path);
+	if (current?.isFile() && readFileSync(path, "utf8") === text) return;
 	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, text);
+	const temp = `${path}.${process.pid}.tmp`;
+	try {
+		writeFileSync(temp, text);
+		renameSync(temp, path);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
+	}
 	report.change(`STYLE: ${path} を更新`);
 }
 
+/** GEMINI.md を消す。リンクならリンク自体を消す（切れたリンクも対象）。 */
 function removeGeminiMd(path: string, report: Reporter): void {
-	if (!existsSync(path)) return;
-	rmSync(path);
+	if (lstatOrNull(path) === null) return;
+	unlinkSync(path);
 	report.change(`STYLE: ${path} を削除`);
+}
+
+function lstatOrNull(path: string): Stats | null {
+	try {
+		return lstatSync(path);
+	} catch {
+		return null;
+	}
 }
 
 /** sync の手順 5。styles.json が無ければ警告して飛ばす。 */

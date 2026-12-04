@@ -40,8 +40,11 @@ export function formatJson(value: unknown): string {
 	return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-/** JSON として同じ内容か。 */
-export function sameJson(a: unknown, b: unknown): boolean {
+/**
+ * JSON.stringify した文字列が一致するか。キー順も比較に含む（順序だけ違うオブジェクトは別物とみなす）。
+ * 同期処理は既存のキー順を保って書くため、変更の有無の判定にはこれで足りる。
+ */
+export function sameJsonText(a: unknown, b: unknown): boolean {
 	return JSON.stringify(a) === JSON.stringify(b);
 }
 

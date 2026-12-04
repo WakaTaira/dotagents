@@ -22,25 +22,50 @@ interface LinkSpec {
 	target: string;
 }
 
+/** 配置先の名前と、その先。 */
+interface LinkSource {
+	name: string;
+	target: string;
+}
+
+/** 配置先名の比較キー → 採用するリンク元。 */
+type SourceMap = Map<string, LinkSource>;
+
+/** 子要素ごとにリンクを張るディレクトリと、その中身の集め方。 */
+interface ChildLinkDir {
+	dir: string;
+	collect: () => SourceMap;
+}
+
 type Harness = "claude" | "agy";
 
 const IS_WINDOWS = process.platform === "win32";
-
-/** 切れたリンクを消してよい先の目印。旧配置（.claude/repo）も含める。 */
-const MANAGED_MARKERS = [".config/dotagents", ".claude/repo"];
 
 const EXCLUDED_MARKDOWN = "PROVENANCE.md";
 
 /** リンクの同期を行う。 */
 export function syncLinks(ctx: Context, report: Reporter): void {
 	for (const spec of planLinks(ctx)) ensureLink(spec, report);
-	for (const dir of pruneTargets(ctx)) pruneDanglingLinks(dir, report);
+	const managedRoots = managedLinkRoots(ctx);
+	for (const { dir } of childLinkDirs(ctx)) {
+		pruneDanglingLinks(dir, managedRoots, report);
+	}
 }
 
 /** 張るべきリンクの一覧を作る。 */
 function planLinks(ctx: Context): LinkSpec[] {
+	const children = childLinkDirs(ctx).flatMap(({ dir, collect }) =>
+		[...collect().values()].map(({ name, target }) => ({
+			dest: join(dir, name),
+			target,
+		})),
+	);
+	return [...fixedLinks(ctx), ...children];
+}
+
+/** 1 本ずつ決まっているリンク。 */
+function fixedLinks(ctx: Context): LinkSpec[] {
 	const claude = join(ctx.home, ".claude");
-	const gemini = join(ctx.home, ".gemini");
 	const p = ctx.root;
 	const u = ctx.pub;
 	return [
@@ -55,39 +80,49 @@ function planLinks(ctx: Context): LinkSpec[] {
 			dest: join(claude, "statusline"),
 			target: join(u, "claude", "statusline"),
 		},
-		...entriesUnder(join(claude, "skills"), collectSkills(ctx, "claude")),
-		...entriesUnder(
-			join(claude, "agents"),
-			collectMarkdown([join(u, "agents"), join(p, "agents")]),
-		),
-		{ dest: join(gemini, "AGENTS.md"), target: join(p, "AGENTS.md") },
-		...entriesUnder(
-			join(gemini, "config", "rules"),
-			collectMarkdown([join(u, "rules")]),
-		),
-		...entriesUnder(
-			join(gemini, "config", "skills"),
-			collectSkills(ctx, "agy"),
-		),
+		{
+			dest: join(ctx.home, ".gemini", "AGENTS.md"),
+			target: join(p, "AGENTS.md"),
+		},
 	];
 }
 
-/** 名前 → 先 の対応表を、指定ディレクトリ直下のリンク一覧に変える。 */
-function entriesUnder(dir: string, sources: Map<string, string>): LinkSpec[] {
-	return [...sources].map(([name, target]) => ({
-		dest: join(dir, name),
-		target,
-	}));
+/**
+ * 子要素ごとにリンクを張るディレクトリの一覧。
+ * リンクを張る対象と、切れたリンクを掃除する対象は、この一覧で一致させる。
+ */
+function childLinkDirs(ctx: Context): ChildLinkDir[] {
+	const claude = join(ctx.home, ".claude");
+	const geminiConfig = join(ctx.home, ".gemini", "config");
+	return [
+		{
+			dir: join(claude, "skills"),
+			collect: () => collectSkills(ctx, "claude"),
+		},
+		{
+			dir: join(claude, "agents"),
+			collect: () =>
+				collectMarkdown([join(ctx.pub, "agents"), join(ctx.root, "agents")]),
+		},
+		{
+			dir: join(geminiConfig, "rules"),
+			collect: () => collectMarkdown([join(ctx.pub, "rules")]),
+		},
+		{
+			dir: join(geminiConfig, "skills"),
+			collect: () => collectSkills(ctx, "agy"),
+		},
+	];
 }
 
 /** スキルを集める。pub → private の順に読み、同名は private が勝つ。 */
-function collectSkills(ctx: Context, harness: Harness): Map<string, string> {
-	const found = new Map<string, string>();
+function collectSkills(ctx: Context, harness: Harness): SourceMap {
+	const found: SourceMap = new Map();
 	for (const repo of [ctx.pub, ctx.root]) {
 		for (const kind of ["common", harness]) {
 			const dir = join(repo, "skills", kind);
 			for (const name of listChildren(dir, (s) => s.isDirectory())) {
-				found.set(name, join(dir, name));
+				addSource(found, name, join(dir, name));
 			}
 		}
 	}
@@ -95,16 +130,25 @@ function collectSkills(ctx: Context, harness: Harness): Map<string, string> {
 }
 
 /** .md を集める（PROVENANCE.md を除く）。後のディレクトリが同名で勝つ。 */
-function collectMarkdown(dirs: string[]): Map<string, string> {
-	const found = new Map<string, string>();
+function collectMarkdown(dirs: string[]): SourceMap {
+	const found: SourceMap = new Map();
 	for (const dir of dirs) {
-		const files = listChildren(dir, (s) => s.isFile());
-		for (const name of files) {
+		for (const name of listChildren(dir, (s) => s.isFile())) {
 			if (!name.endsWith(".md") || name === EXCLUDED_MARKDOWN) continue;
-			found.set(name, join(dir, name));
+			addSource(found, name, join(dir, name));
 		}
 	}
 	return found;
+}
+
+/**
+ * リンク元を登録する。後から来たものが同名の先を置き換える。
+ * Windows のファイルシステムは大文字小文字を区別しないため、大文字小文字だけ違う名前も同名とする。
+ */
+function addSource(found: SourceMap, name: string, target: string): void {
+	const key = IS_WINDOWS ? name.toLowerCase() : name;
+	found.delete(key);
+	found.set(key, { name, target });
 }
 
 /** ディレクトリ直下で条件に合う名前を並べる。ディレクトリが無ければ空。 */
@@ -165,35 +209,49 @@ function createLink(
 	}
 }
 
-/** 管理下の先を指す切れたリンクを消す。それ以外のリンクと実体には触れない。 */
-function pruneDanglingLinks(dir: string, report: Reporter): void {
+/**
+ * 切れたリンクのうち、先が管理下のものを消す。それ以外のリンクと実体には触れない。
+ * 先の確認が権限等で失敗した場合（ENOENT・ENOTDIR 以外）は、切れていると断定せず残す。
+ */
+function pruneDanglingLinks(
+	dir: string,
+	managedRoots: string[],
+	report: Reporter,
+): void {
 	if (!existsSync(dir)) return;
 	for (const name of readdirSync(dir)) {
 		const path = join(dir, name);
 		if (!lstatOrNull(path)?.isSymbolicLink()) continue;
-		if (existsSync(path)) continue;
-		if (!isManagedTarget(linkTarget(path))) continue;
+		if (!isDangling(path)) continue;
+		const target = linkTarget(path);
+		if (!managedRoots.some((root) => isUnder(target, root))) continue;
 		removeLink(path);
 		report.change(`PRUNE: ${path}`);
 	}
 }
 
-/** 切れたリンクの掃除対象のディレクトリ。 */
-function pruneTargets(ctx: Context): string[] {
-	const claude = join(ctx.home, ".claude");
-	const geminiConfig = join(ctx.home, ".gemini", "config");
-	return [
-		join(claude, "skills"),
-		join(claude, "agents"),
-		join(geminiConfig, "skills"),
-		join(geminiConfig, "rules"),
-	];
+/** 切れたリンクを消してよい先の根。現在の private と、旧配置の ~/.claude/repo。 */
+function managedLinkRoots(ctx: Context): string[] {
+	return [ctx.root, join(ctx.home, ".claude", "repo")];
 }
 
-/** 先のパスに管理下の目印を含むか。 */
-function isManagedTarget(target: string): boolean {
-	const normalized = comparablePath(target.replaceAll("\\", "/"));
-	return MANAGED_MARKERS.some((marker) => normalized.includes(marker));
+/** リンクの先が存在しないことを確かめられたか。 */
+function isDangling(path: string): boolean {
+	try {
+		statSync(path);
+		return false;
+	} catch (error) {
+		const code = errorCode(error);
+		return code === "ENOENT" || code === "ENOTDIR";
+	}
+}
+
+/** path が root そのものか、root 配下か（パス要素単位で判定する）。 */
+function isUnder(path: string, root: string): boolean {
+	const p = comparablePath(path);
+	const r = comparablePath(resolve(root));
+	if (p === r) return true;
+	return p.startsWith(r.endsWith("/") ? r : `${r}/`);
 }
 
 /** リンクが指定の先を指しているか。 */
@@ -211,9 +269,9 @@ function linkTarget(path: string): string {
 	return resolve(dirname(path), raw);
 }
 
-/** パスの比較用の表記。Windows は大文字小文字を区別しない。 */
+/** パスの比較用の表記。Windows に限り、区切りを `/` に揃え、大文字小文字を区別しない。 */
 function comparablePath(path: string): string {
-	return IS_WINDOWS ? path.toLowerCase() : path;
+	return IS_WINDOWS ? path.replaceAll("\\", "/").toLowerCase() : path;
 }
 
 /**
@@ -247,5 +305,5 @@ function lstatOrNull(path: string): Stats | null {
 
 function errorCode(error: unknown): string {
 	const code = (error as { code?: unknown })?.code;
-	return typeof code === "string" ? code : String(error);
+	return typeof code === "string" ? code : "UNKNOWN";
 }

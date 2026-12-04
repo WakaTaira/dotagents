@@ -6,7 +6,7 @@ import {
 	isPlainObject,
 	type JsonObject,
 	readJsonObject,
-	sameJson,
+	sameJsonText,
 	writeJson,
 } from "./fsutil";
 import type { Reporter } from "./report";
@@ -68,7 +68,7 @@ export function syncSettings(ctx: Context, report: Reporter): void {
 	const local = readJsonObject(path);
 	if (local === null && Object.keys(merged).length === 0) return;
 	const next = overlay(local ?? {}, merged);
-	if (local !== null && sameJson(local, next)) return;
+	if (local !== null && sameJsonText(local, next)) return;
 	mkdirSync(dirname(path), { recursive: true });
 	writeJson(path, next);
 	report.change(`SETTINGS: ${path} を更新`);

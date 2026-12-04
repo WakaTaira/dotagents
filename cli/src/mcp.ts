@@ -9,7 +9,7 @@ import {
 	type JsonObject,
 	readJsonObject,
 	readTextOrNull,
-	sameJson,
+	sameJsonText,
 	writeJson,
 } from "./fsutil";
 import { FatalError, type Reporter } from "./report";
@@ -67,7 +67,7 @@ function lookupEnv(name: string): string | undefined {
 	return value ? value : undefined;
 }
 
-// ---- Claude ----
+// ---- Claude 向け ----
 
 /** ~/.claude.json の mcpServers へマージする。他のキーと既存サーバーは消さない。 */
 function syncClaudeMcp(
@@ -75,25 +75,44 @@ function syncClaudeMcp(
 	servers: ServerMap,
 	report: Reporter,
 ): void {
-	const entries = Object.entries(servers).filter(
-		([name]) => !LOCAL_ONLY_NAME.test(name),
-	);
-	if (entries.length === 0) return;
+	const desired = prepareClaudeServers(servers, report);
+	if (Object.keys(desired).length === 0) return;
 	const path = join(ctx.home, ".claude.json");
 	const target = readJsonObject(path) ?? {};
 	const current = isPlainObject(target.mcpServers) ? target.mcpServers : {};
-	const next: JsonObject = { ...current };
-	const updated: string[] = [];
-	for (const [name, raw] of entries) {
-		const server = resolveClaudeEnv(name, raw, report);
-		if (sameJson(current[name], server)) continue;
-		next[name] = server;
-		updated.push(name);
-	}
+	const { next, updated } = diffClaudeServers(current, desired);
 	if (updated.length === 0) return;
 	target.mcpServers = next;
 	writeJson(path, target);
 	for (const name of updated) report.change(`MCP(claude): ${name} を更新`);
+}
+
+/** 取り込むサーバーを選び、env を解決する。ローカル専用の名前は除く。 */
+function prepareClaudeServers(servers: ServerMap, report: Reporter): ServerMap {
+	const prepared: ServerMap = {};
+	for (const [name, raw] of Object.entries(servers)) {
+		if (LOCAL_ONLY_NAME.test(name)) continue;
+		prepared[name] = resolveClaudeEnv(name, raw, report);
+	}
+	return prepared;
+}
+
+/**
+ * 既存の mcpServers に取り込み後の定義を重ねた結果と、内容が変わるサーバー名を返す。
+ * 既存サーバーは消さない。入力は書き換えない。
+ */
+function diffClaudeServers(
+	current: JsonObject,
+	desired: ServerMap,
+): { next: JsonObject; updated: string[] } {
+	const next: JsonObject = { ...current };
+	const updated: string[] = [];
+	for (const [name, server] of Object.entries(desired)) {
+		if (sameJsonText(current[name], server)) continue;
+		next[name] = server;
+		updated.push(name);
+	}
+	return { next, updated };
 }
 
 /** env の `$VAR` を解決する。未設定の変数はそのキーごと env から外す。 */
@@ -121,7 +140,7 @@ function resolveClaudeEnv(
 	return server;
 }
 
-// ---- agy ----
+// ---- agy 向け ----
 
 /** ~/.gemini/config/mcp_config.json を生成物として丸ごと書く。 */
 function syncAgyMcp(ctx: Context, servers: ServerMap, report: Reporter): void {
@@ -135,15 +154,15 @@ function syncAgyMcp(ctx: Context, servers: ServerMap, report: Reporter): void {
 }
 
 /**
- * agy の形式へ変換し、env と headers の変数参照を解決する。
- * 未設定の変数があるサーバーは書かない（null を返す）。
+ * 元の定義の env と headers の変数参照を先に解決し、未設定の変数が無いサーバーだけを agy の形式へ変換する。
+ * 変換で落ちる項目（http の env 等）も検査の対象に含める。未設定があれば書かない（null を返す）。
  */
 function toAgyServer(
 	name: string,
 	raw: JsonObject,
 	report: Reporter,
 ): JsonObject | null {
-	const server = convertTransport(structuredClone(raw));
+	const server = structuredClone(raw);
 	const missing = new Set<string>();
 	for (const key of ["env", "headers"]) {
 		const values = server[key];
@@ -155,7 +174,7 @@ function toAgyServer(
 		);
 		return null;
 	}
-	return server;
+	return convertTransport(server);
 }
 
 /** http のサーバーを `{serverUrl, headers}` に変える。それ以外はそのまま。 */

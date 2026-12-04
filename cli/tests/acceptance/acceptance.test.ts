@@ -178,19 +178,12 @@ describe("dotagents 受け入れ条件", () => {
 		"AC-04 Given ~/.claude/skills/x がリンクでない実ディレクトリ / When sync / Then 中身は変わらず、警告が 1 件出て、終了コードは 0",
 		() => {
 			// Given: ~/.claude/skills/x がリンクでない実ディレクトリ（repo 側にも同名のスキル x がある）
-			const spec: FixtureSpec = {
-				private: basePrivate(),
-				pub: basePub({ "skills/common/x/SKILL.md": skill("x") }),
-			};
 			const localContent = "ローカルで手置きした中身\n";
 			const fx = setup({
-				...spec,
+				private: basePrivate(),
+				pub: basePub({ "skills/common/x/SKILL.md": skill("x") }),
 				home: { ".claude/skills/x/LOCAL.md": localContent },
 			});
-			// 比較の基準: 実ディレクトリが無い以外は同一の構成で出る警告件数。
-			// statusline のビルド等、x と無関係な警告の有無を仕様が定めていないため、増分で「1 件」を判定する。
-			const baseline = setup(spec);
-			const baselineSummary = parseSummary(runCli(baseline, ["sync"]).output);
 
 			// When: sync
 			const result = runCli(fx, ["sync"]);
@@ -201,12 +194,12 @@ describe("dotagents 受け入れ条件", () => {
 			expect(statSync(x).isDirectory()).toBe(true);
 			expect(readdirSync(x)).toEqual(["LOCAL.md"]);
 			expect(readFileSync(join(x, "LOCAL.md"), "utf8")).toBe(localContent);
-			const summary = parseSummary(result.output);
-			expect(baselineSummary).not.toBeNull();
-			expect(summary).not.toBeNull();
-			expect((summary?.warnings ?? 0) - (baselineSummary?.warnings ?? 0)).toBe(
-				1,
-			);
+			// 警告行（WARN を含む行）のうち、x のパスに触れるものがちょうど 1 行であることを直接検査する。
+			const warningsAboutX = result.output
+				.split("\n")
+				.filter((line) => line.includes("WARN"))
+				.filter((line) => line.includes("skills/x") || line.includes(x));
+			expect(warningsAboutX).toHaveLength(1);
 			expect(result.exitCode).toBe(0);
 		},
 		TIMEOUT_MS,
@@ -219,16 +212,17 @@ describe("dotagents 受け入れ条件", () => {
 			const fx = setup({ private: basePrivate(), pub: basePub() });
 			const skillsDir = join(fx.home, ".claude", "skills");
 			mkdirSync(skillsDir, { recursive: true });
+			// 管理下の判定はパス要素単位で行う仕様のため、前者は旧配置 <HOME>/.claude/repo 配下の存在しないパス、
+			// 後者は名前だけ紛らわしい <HOME>/.config/dotagents-backup 配下のパスとする。
 			const managedTarget = join(
-				fx.base,
-				"gone",
+				fx.home,
 				".claude",
 				"repo",
 				"pub",
 				"skills",
 				"old-skill",
 			);
-			const foreignTarget = join(fx.base, "gone", "elsewhere", "foreign-skill");
+			const foreignTarget = join(fx.home, ".config", "dotagents-backup", "x");
 			const managedLink = join(skillsDir, "old-skill");
 			const foreignLink = join(skillsDir, "foreign-skill");
 			symlinkSync(managedTarget, managedLink);
@@ -447,7 +441,10 @@ describe("dotagents 受け入れ条件", () => {
 			expect(servers["fake-http"]?.headers).toEqual({
 				Authorization: "Bearer t",
 			});
-			expect(statSync(configPath).mode & 0o777).toBe(0o600);
+			// ファイルモードは POSIX の概念のため、Windows 以外でだけ検査する。
+			if (process.platform !== "win32") {
+				expect(statSync(configPath).mode & 0o777).toBe(0o600);
+			}
 		},
 		TIMEOUT_MS,
 	);

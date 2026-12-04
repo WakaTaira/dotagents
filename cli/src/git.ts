@@ -5,9 +5,8 @@ import type { Context } from "./context";
 import type { Reporter } from "./report";
 
 interface GitResult {
-	ok: boolean;
+	exitCode: number | null;
 	stdout: string;
-	stderr: string;
 }
 
 /** private を pull し、pub を superproject のピンへ追従させる。 */
@@ -28,8 +27,10 @@ export function pullRepos(ctx: Context, report: Reporter): void {
 /** dirty なら pull を飛ばして警告する。そうでなければ fast-forward のみで pull する。 */
 function pullIfClean(git: string, root: string, report: Reporter): void {
 	const status = runGit(git, root, ["status", "--porcelain"]);
-	if (!status.ok) {
-		report.warn(`${root} の git status が失敗したため pull を飛ばす`);
+	if (status.exitCode !== 0) {
+		report.warn(
+			`git status が失敗したため pull を飛ばす (exit ${status.exitCode})`,
+		);
 		return;
 	}
 	if (status.stdout.trim() !== "") {
@@ -38,10 +39,8 @@ function pullIfClean(git: string, root: string, report: Reporter): void {
 	}
 	const before = head(git, root);
 	const pull = runGit(git, root, ["pull", "--ff-only"]);
-	if (!pull.ok) {
-		report.warn(
-			`${root} の git pull --ff-only が失敗した: ${firstLine(pull.stderr)}`,
-		);
+	if (pull.exitCode !== 0) {
+		report.warn(`git pull --ff-only が失敗した (exit ${pull.exitCode})`);
 		return;
 	}
 	const after = head(git, root);
@@ -58,10 +57,8 @@ function updateSubmodule(git: string, ctx: Context, report: Reporter): void {
 		"--",
 		"pub",
 	]);
-	if (!result.ok) {
-		report.warn(
-			`pub の git submodule update が失敗した: ${firstLine(result.stderr)}`,
-		);
+	if (result.exitCode !== 0) {
+		report.warn(`git submodule update が失敗した (exit ${result.exitCode})`);
 		return;
 	}
 	const after = head(git, ctx.pub);
@@ -73,11 +70,12 @@ function updateSubmodule(git: string, ctx: Context, report: Reporter): void {
 function head(git: string, dir: string): string | null {
 	if (!existsSync(dir)) return null;
 	const result = runGit(git, dir, ["rev-parse", "HEAD"]);
-	return result.ok ? result.stdout.trim() : null;
+	return result.exitCode === 0 ? result.stdout.trim() : null;
 }
 
 /**
  * git を実行する。定期実行で認証の入力待ちに入らないよう、端末からの入力を求めさせない。
+ * 標準エラーは端末に流さず捨てる（URL 等の環境の情報を出力に混ぜないため）。
  */
 function runGit(git: string, cwd: string, args: string[]): GitResult {
 	const proc = Bun.spawnSync({
@@ -88,13 +86,5 @@ function runGit(git: string, cwd: string, args: string[]): GitResult {
 		stdout: "pipe",
 		stderr: "pipe",
 	});
-	return {
-		ok: proc.exitCode === 0,
-		stdout: proc.stdout.toString(),
-		stderr: proc.stderr.toString(),
-	};
-}
-
-function firstLine(text: string): string {
-	return text.trim().split(/\r?\n/, 1)[0] || "（出力なし）";
+	return { exitCode: proc.exitCode, stdout: proc.stdout.toString() };
 }

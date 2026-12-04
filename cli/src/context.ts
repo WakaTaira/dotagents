@@ -1,7 +1,7 @@
 // 環境変数から実行時の場所と対象 OS・ホストを決める。
 import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { FatalError } from "./report";
 
 export type TargetOs = "linux" | "windows";
@@ -19,9 +19,15 @@ export interface Context {
 	host: string;
 }
 
-/** ホームを HOME → USERPROFILE の順で決める。 */
+/**
+ * ホームを絶対パスで決める。Windows は USERPROFILE を優先し、それ以外は HOME を優先する。
+ * Windows でも Git Bash 等が HOME を別の場所に設定している場合があるため。
+ */
 function resolveHome(): string {
-	return process.env.HOME || process.env.USERPROFILE || homedir();
+	const { HOME, USERPROFILE } = process.env;
+	const home =
+		process.platform === "win32" ? USERPROFILE || HOME : HOME || USERPROFILE;
+	return resolve(home || homedir());
 }
 
 /** DOTAGENTS_OS を読む。未指定なら実行中のプラットフォームから決める。 */
@@ -37,7 +43,9 @@ function resolveOs(): TargetOs {
 /** 実行時の文脈を組み立てる。private が無ければ続けられない。 */
 export function loadContext(): Context {
 	const home = resolveHome();
-	const root = process.env.DOTAGENTS_ROOT || join(home, ".config", "dotagents");
+	const root = resolve(
+		process.env.DOTAGENTS_ROOT || join(home, ".config", "dotagents"),
+	);
 	if (!existsSync(root)) {
 		throw new FatalError(`${root} が無い（DOTAGENTS_ROOT を確認すること）`);
 	}

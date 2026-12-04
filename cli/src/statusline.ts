@@ -9,7 +9,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { Context } from "./context";
+import type { Context, TargetOs } from "./context";
 import { readTextOrNull } from "./fsutil";
 import type { Reporter } from "./report";
 
@@ -24,7 +24,7 @@ export function buildStatusline(ctx: Context, report: Reporter): void {
 	if (!isDirectory(dir)) return;
 	const hash = sourceHash(dir);
 	const stamp = join(dir, "target", HASH_STAMP);
-	const binary = join(dir, "target", "release", binaryName());
+	const binary = join(dir, "target", "release", binaryName(ctx.os));
 	if (existsSync(binary) && readTextOrNull(stamp)?.trim() === hash) return;
 	if (runCargoBuild(dir, report)) {
 		mkdirSync(join(dir, "target"), { recursive: true });
@@ -33,9 +33,9 @@ export function buildStatusline(ctx: Context, report: Reporter): void {
 	}
 }
 
-/** 実行中のプラットフォームで cargo が出すバイナリ名。 */
-function binaryName(): string {
-	return process.platform === "win32" ? "statusline.exe" : "statusline";
+/** 対象 OS で cargo が出すバイナリ名。 */
+function binaryName(os: TargetOs): string {
+	return os === "windows" ? "statusline.exe" : "statusline";
 }
 
 /**
@@ -64,7 +64,10 @@ function listFiles(root: string, rel: string): string[] {
 	});
 }
 
-/** cargo build --release を実行する。cargo が無い・失敗したら警告して false。 */
+/**
+ * cargo build --release を実行する。cargo が無い・失敗したら警告して false。
+ * cargo の出力は端末に流さず捨て、警告には操作名と終了コードだけを載せる。
+ */
 function runCargoBuild(dir: string, report: Reporter): boolean {
 	const cargo = Bun.which("cargo");
 	if (cargo === null) {
@@ -74,11 +77,12 @@ function runCargoBuild(dir: string, report: Reporter): boolean {
 	const proc = Bun.spawnSync({
 		cmd: [cargo, "build", "--release"],
 		cwd: dir,
-		stdout: "inherit",
-		stderr: "inherit",
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
 	});
 	if (proc.exitCode !== 0) {
-		report.warn(`statusline の cargo build が失敗した (exit ${proc.exitCode})`);
+		report.warn(`cargo build --release が失敗した (exit ${proc.exitCode})`);
 		return false;
 	}
 	return true;
