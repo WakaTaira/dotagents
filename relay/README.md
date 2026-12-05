@@ -21,6 +21,7 @@ task.json:
 }
 ```
 
+- `"acceptance": {"dir": "tests/acceptance"}` を足すと、実装の前に受入テスト作成役（別ベンダーの Opus / Neon）がテストを書き、保護ファイルにする。`"only": true` ならテストを作ったところで止める
 - 相対パスは task.json の場所から解決する。`base` を省くと初回実行時の HEAD が差分の起点になる
 - レビュアーは指定できない。実装役と別ベンダーの最上位を郵便係が選ぶ
 - 郵便受けと台帳は `~/.local/state/relay/<repo>/` に置く。結果は `<task>/result.md`

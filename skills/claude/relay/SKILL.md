@@ -58,6 +58,7 @@ description: 設計合意済みタスクの実装フェーズを自走させる�
 }
 ```
 
+- 受け入れ条件があるタスクは `"acceptance": {"dir": "tests/acceptance"}` を足す（作り方は gauntlet スキル）。郵便係が実装と別ベンダーの作成役に先にテストを書かせ、保護ファイルにする
 - `implementer` は難度で選ぶ。高難度（複数ファイル・並行処理・境界条件・複雑なデバッグ）は opus、既存パターンに沿う標準の実装は sonnet、判断を含まない定型は haiku。Gemini 側の neon / hydrogen も指定できる。迷ったら 1 段上に倒す
 - `test` には完了条件を確かめるコマンドを書く（lint を含めてよい）。郵便係が worktree で `bash -lc` に渡して自分で回す
 - `protectedPaths` には実装役に書き換えさせないファイル（受入テストなど）を worktree からの相対パスで書く

@@ -9,8 +9,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AgentError, describeFailure } from "../src/agents";
+import { changedOutside } from "../src/git";
 import { Ledger } from "../src/ledger";
-import { pickReviewer, reviewerCandidates, vendorOf } from "../src/models";
+import {
+	candidatesFor,
+	pickFor,
+	pickReviewer,
+	reviewerCandidates,
+	vendorOf,
+} from "../src/models";
 import {
 	parseReply,
 	parseReview,
@@ -35,11 +43,19 @@ describe("models", () => {
 		expect(pickReviewer("haiku")).toBe("carbon");
 		expect(pickReviewer("neon")).toBe("fable");
 	});
-	test("使えないときは同じ別ベンダーの次へ落ち、自ベンダーには落ちない", () => {
+	test("別ベンダーは上位 2 つまで、尽きたら同じベンダー（実装役自身を除く）へ落ちる", () => {
+		expect(reviewerCandidates("hydrogen")).toEqual([
+			"fable",
+			"opus",
+			"carbon",
+			"neon",
+		]);
+		expect(reviewerCandidates("neon")).toEqual(["fable", "opus", "carbon"]);
+		expect(reviewerCandidates("opus")).toEqual(["carbon", "neon", "fable"]);
 		expect(pickReviewer("opus", new Set(["carbon"]))).toBe("neon");
-		expect(reviewerCandidates("neon")).not.toContain("carbon");
+		expect(pickReviewer("neon", new Set(["fable", "opus"]))).toBe("carbon");
 		expect(() =>
-			pickReviewer("opus", new Set(["carbon", "neon", "hydrogen"])),
+			pickReviewer("neon", new Set(["fable", "opus", "carbon"])),
 		).toThrow();
 	});
 	test("一覧に無いモデルはエラー", () => {
@@ -195,5 +211,52 @@ describe("parseStatusEvent", () => {
 		expect(parseStatusEvent(line)).toEqual({ block: "block:1", state: "done" });
 		expect(parseStatusEvent('{"type":"session_event"}')).toBeNull();
 		expect(parseStatusEvent("not json")).toBeNull();
+	});
+});
+
+describe("changedOutside", () => {
+	test("指定ディレクトリの外で変わったパスだけ返す", () => {
+		const before = { "src/a.ts": "1", "tests/acceptance/x.test.ts": "1" };
+		const after = {
+			"src/a.ts": "1",
+			"tests/acceptance/x.test.ts": "2",
+			"tests/acceptance/y.test.ts": "3",
+			"tests/acceptance-other.ts": "4",
+			"package.json": "5",
+		};
+		expect(changedOutside(before, after, "tests/acceptance")).toEqual([
+			"package.json",
+			"tests/acceptance-other.ts",
+		]);
+	});
+});
+
+describe("describeFailure", () => {
+	test("利用制限らしい画面ならクォータ切れの可能性を添える", () => {
+		const quota = new AgentError(
+			"書かれなかった",
+			"⎿ You've hit your Fable usage limit · resets 9pm",
+		);
+		expect(describeFailure(quota)).toContain("クォータ切れ");
+		expect(describeFailure(new AgentError("書かれなかった", "normal"))).toBe(
+			"書かれなかった",
+		);
+	});
+});
+
+describe("受入テスト作成役", () => {
+	test("別ベンダーの中上位から選び、最上位は予備にする", () => {
+		expect(candidatesFor("acceptance", "haiku")).toEqual([
+			"neon",
+			"carbon",
+			"opus",
+			"fable",
+		]);
+		expect(candidatesFor("acceptance", "neon")).toEqual([
+			"opus",
+			"fable",
+			"carbon",
+		]);
+		expect(pickFor("acceptance", "opus", new Set(["neon"]))).toBe("carbon");
 	});
 });

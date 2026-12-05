@@ -170,3 +170,18 @@ function readIfPresent(path: string): string | null {
 	const text = readFileSync(path, "utf8");
 	return text.trim() === "" ? null : text;
 }
+
+/**
+ * クォータ切れ・利用制限らしい画面の目印。CLI の文言は版で変わるため、緩く拾う。
+ * 判定は記録のためだけに使い、どの失敗でも次の候補へ落とす点は変わらない。
+ */
+const QUOTA_HINT =
+	/usage limit|limit reached|hit your .*limit|quota|rate.?limit|resource.?exhausted|out of credits|resets? (at|in)/i;
+
+/** 失敗の理由を、クォータ切れかどうかを添えて 1 行にする。 */
+export function describeFailure(error: AgentError): string {
+	const quota = QUOTA_HINT.test(tail(error.screen, 40));
+	return quota
+		? `クォータ切れ・利用制限の可能性（${error.message}）`
+		: error.message;
+}

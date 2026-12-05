@@ -84,6 +84,20 @@ export class Ledger {
 		return { base, protectedPrint };
 	}
 
+	/** 保護ファイルの基準の指紋。受入テストを作り終えた時点の値を入れる。 */
+	protectedPrint(): Record<string, string> {
+		const row = this.db
+			.query("SELECT protected_json FROM tasks WHERE name = ?")
+			.get(this.task) as { protected_json: string } | null;
+		return row ? JSON.parse(row.protected_json) : {};
+	}
+
+	setProtectedPrint(print: Record<string, string>): void {
+		this.db
+			.query("UPDATE tasks SET protected_json = ? WHERE name = ?")
+			.run(JSON.stringify(print), this.task);
+	}
+
 	stageDone(round: number, stage: string): boolean {
 		return (
 			this.db
