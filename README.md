@@ -14,6 +14,7 @@ Self-made Claude Code assets: skills, agents, hooks, a Rust statusline, and keyb
 | `rules/` | 常時ロードの rules（`~/.claude/rules` から symlink、agy へは .md 単位でリンク）。agy は frontmatter の `trigger` が無い rules を黙って捨てるので、各ファイルに `trigger: always_on` を付ける |
 | `agents/` | サブエージェント定義（relay 系、自環境防御用の defense 系） |
 | `cli/` | 同期 CLI（`dotagents sync`） |
+| `relay/` | relay の郵便係（Bun）。実装役とレビュアーの往復を Rex のペイン越しに回す。`bun relay/src/main.ts run <task.json>` |
 | `claude/statusline/` | Rust 製 statusline（stdin 駆動・低 RSS）。`cargo build --release` で `target/release/statusline` を生成 |
 | `claude/keybindings.json` | Claude Code キーバインド設定 |
 
