@@ -79,3 +79,35 @@ export function changedPaths(
 	const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
 	return [...keys].filter((k) => before[k] !== after[k]).sort();
 }
+
+/** 作業ツリーで変更・追加・削除されているファイルと、その中身の指紋。 */
+export function dirtySnapshot(cwd: string): Record<string, string> {
+	const entries = git(cwd, [
+		"status",
+		"--porcelain=v1",
+		"-z",
+		"--untracked-files=all",
+	])
+		.split("\0")
+		.filter(Boolean);
+	const files: string[] = [];
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		files.push(entry.slice(3));
+		// 改名・複写は次の要素が元のパスなので読み飛ばす
+		if (entry[0] === "R" || entry[0] === "C") i++;
+	}
+	return fingerprint(cwd, files);
+}
+
+/** before から after で変わったパスのうち、dir の外にあるもの。 */
+export function changedOutside(
+	before: Record<string, string>,
+	after: Record<string, string>,
+	dir: string,
+): string[] {
+	const prefix = `${dir}/`;
+	return changedPaths(before, after).filter(
+		(p) => p !== dir && !p.startsWith(prefix),
+	);
+}

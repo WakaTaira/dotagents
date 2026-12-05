@@ -1,16 +1,32 @@
 // 実装とレビューの往復を、上限回数つきで回す。判定はすべてコードで行う。
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AgentError, ask, askAgain, launchFor, waitReady } from "./agents";
-import { changedPaths, diffFromBase, fingerprint, resolveRef } from "./git";
+import {
+	AgentError,
+	ask,
+	askAgain,
+	describeFailure,
+	launchFor,
+	waitReady,
+} from "./agents";
+import {
+	changedOutside,
+	changedPaths,
+	diffFromBase,
+	dirtySnapshot,
+	fingerprint,
+	resolveRef,
+} from "./git";
 import { type Finding, Ledger } from "./ledger";
 import {
+	acceptanceLetter,
 	fixLetter,
 	implementLetter,
+	REWRITE_RED,
 	REWRITE_REVIEW,
 	reviewLetter,
 } from "./letters";
-import { pickReviewer, reviewerCandidates } from "./models";
+import { candidatesFor, pickFor, type Role, sameVendor } from "./models";
 import { roundDir, type TaskPaths, taskPaths } from "./paths";
 import {
 	type Axis,
@@ -36,7 +52,7 @@ const REVIEW_TIMEOUT_MS = 30 * 60_000;
 const TEST_TIMEOUT_MS = 30 * 60_000;
 const GUARD_QUOTE = "(protected file was modified)";
 
-export type Outcome = "agreed" | "max_rounds" | "failed";
+export type Outcome = "agreed" | "max_rounds" | "failed" | "acceptance_only";
 
 export interface RunResult {
 	outcome: Outcome;
@@ -75,15 +91,16 @@ class Run {
 	) {}
 
 	async execute(): Promise<RunResult> {
-		const fixed = this.ledger.ensureTask(
+		this.base = this.ledger.ensureTask(
 			resolveRef(this.task.worktree, this.task.base ?? "HEAD"),
 			this.task.implementer,
-			fingerprint(this.task.worktree, this.task.protectedPaths),
-		);
-		this.base = fixed.base;
-		this.protectedPrint = fixed.protectedPrint;
+			{},
+		).base;
 		try {
 			await this.startSession();
+			await this.acceptanceOnce();
+			this.fixProtectedBaseline();
+			if (this.task.acceptance?.only) return this.finish("acceptance_only");
 			await this.implementOnce();
 			return await this.reviewLoop();
 		} catch (error) {
@@ -119,6 +136,90 @@ class Run {
 		this.watcher = new StatusWatcher(this.session);
 		log(`セッション ${label} を開始`);
 		await waitReady(this.implementer);
+	}
+
+	/**
+	 * 受入テスト作成役に、実装より先にテストを書かせる。作成役は実装役と別ベンダーの上位から選ぶ。
+	 * 触ってよいのは acceptance.dir だけで、外を変えたらタスクを止める。実装前に通るテストは 1 回だけ書き直させる。
+	 */
+	private async acceptanceOnce(): Promise<void> {
+		const acceptance = this.task.acceptance;
+		if (!acceptance || this.ledger.stageDone(0, "acceptance")) return;
+		const dir = this.ensureRoundDir(0);
+		const before = dirtySnapshot(this.task.worktree);
+		await this.withFallback("acceptance", "受入テスト作成", async (model) => {
+			const pane = openPane(
+				this.session,
+				`accept · ${model}`,
+				this.task.worktree,
+				launchFor(model, this.paths.root),
+			);
+			try {
+				await waitReady(pane);
+				log(`受入テストを ${model} に依頼`);
+				const outPath = join(dir, "acceptance-out.md");
+				const body = acceptanceLetter({
+					worktree: this.task.worktree,
+					spec: this.task.spec,
+					dir: acceptance.dir,
+					test: this.task.test,
+					outPath,
+				});
+				await ask(
+					pane,
+					this.requireWatcher(),
+					join(dir, "acceptance-in.md"),
+					outPath,
+					body,
+					IMPLEMENT_TIMEOUT_MS,
+				);
+				this.assertInside(before, acceptance.dir);
+				if (this.runTests(dir, "acceptance-test.log").ok) {
+					log("受入テストが実装前に通ったので書き直させる");
+					await askAgain(
+						pane,
+						this.requireWatcher(),
+						outPath,
+						REWRITE_RED,
+						IMPLEMENT_TIMEOUT_MS,
+					);
+					this.assertInside(before, acceptance.dir);
+					if (this.runTests(dir, "acceptance-test.log").ok) {
+						this.ledger.note(
+							"⚠ 受入テストが実装前から通っている（書き直させても red にならなかった）。テストが何も検証していない可能性がある",
+						);
+					}
+				}
+			} finally {
+				closePane(pane);
+			}
+		});
+		this.ledger.markStage(0, "acceptance");
+	}
+
+	/** 受入テスト作成役が acceptance.dir の外を変えていたら止める。 */
+	private assertInside(before: Record<string, string>, dir: string): void {
+		const outside = changedOutside(
+			before,
+			dirtySnapshot(this.task.worktree),
+			dir,
+		);
+		if (outside.length > 0) {
+			throw new Error(
+				`受入テスト作成役が ${dir} の外を変更した: ${outside.join(", ")}`,
+			);
+		}
+	}
+
+	/** 保護ファイルの基準を、受入テストを作り終えた時点で固定する（再実行では台帳の値を使う）。 */
+	private fixProtectedBaseline(): void {
+		if (!this.ledger.stageDone(0, "protect")) {
+			this.ledger.setProtectedPrint(
+				fingerprint(this.task.worktree, this.task.protectedPaths),
+			);
+			this.ledger.markStage(0, "protect");
+		}
+		this.protectedPrint = this.ledger.protectedPrint();
 	}
 
 	private async implementOnce(): Promise<void> {
@@ -194,21 +295,41 @@ class Run {
 		axis: Axis,
 		diffPath: string,
 	): Promise<void> {
+		const out = await this.withFallback(
+			"review",
+			`${axis} r${round} のレビュー`,
+			(model) => this.reviewWith(model, round, axis, diffPath),
+		);
+		this.recordReview(round, axis, out);
+	}
+
+	/**
+	 * レビュアー・受入テスト作成役の仕事を、候補の順に試す。
+	 * 失敗したモデルはこの実行の間は外し（クォータ切れはまず戻らないため）、次の候補へ落とす。
+	 * 実装役と同じベンダーに落ちたときは、結果に必ず残す。
+	 */
+	private async withFallback<T>(
+		role: Role,
+		purpose: string,
+		work: (model: string) => Promise<T>,
+	): Promise<T> {
 		for (;;) {
-			const model = pickReviewer(this.task.implementer, this.unavailable);
+			const model = pickFor(role, this.task.implementer, this.unavailable);
+			if (sameVendor(model, this.task.implementer)) {
+				this.ledger.note(
+					`⚠ 別ベンダーが尽きたため、${purpose}を実装役（${this.task.implementer}）と同じベンダーの ${model} に任せた`,
+				);
+			}
 			try {
-				const out = await this.reviewWith(model, round, axis, diffPath);
-				this.recordReview(round, axis, out);
-				return;
+				return await work(model);
 			} catch (error) {
 				if (!(error instanceof AgentError)) throw error;
 				this.unavailable.add(model);
-				this.ledger.note(
-					`レビュアー ${model} が使えず次へ落とした（${axis} r${round}）: ${error.message}`,
-				);
-				log(`レビュアー ${model} を外した: ${error.message}`);
+				const why = describeFailure(error);
+				this.ledger.note(`${model} が使えず次へ落とした（${purpose}）: ${why}`);
+				log(`${model} を外した: ${why}`);
 				if (
-					reviewerCandidates(this.task.implementer).every((m) =>
+					candidatesFor(role, this.task.implementer).every((m) =>
 						this.unavailable.has(m),
 					)
 				) {
@@ -300,8 +421,11 @@ class Run {
 			);
 	}
 
-	private runTests(dir: string): { ok: boolean; log: string } {
-		const logPath = join(dir, "test.log");
+	private runTests(
+		dir: string,
+		fileName = "test.log",
+	): { ok: boolean; log: string } {
+		const logPath = join(dir, fileName);
 		const r = Bun.spawnSync(["bash", "-lc", this.task.test], {
 			cwd: this.task.worktree,
 			stdout: "pipe",
@@ -429,6 +553,11 @@ function resultMarkdown(
 		`- 差分: ${diffPath}`,
 		`- 郵便受け: ${paths.taskDir}`,
 		`- 台帳: ${paths.ledger}`,
+		...(task.acceptance
+			? [
+					`- 受入テスト: ${task.acceptance.dir}（対応表と手動確認の項目は ${roundDir(paths, 0)}/acceptance-out.md）`,
+				]
+			: []),
 		"",
 		section(
 			"未解決",

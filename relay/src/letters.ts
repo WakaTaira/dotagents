@@ -126,3 +126,45 @@ Free notes are allowed, but the file MUST END with exactly one \`\`\`json block:
 /** レビュー出力が読めなかったときの追いの指示。 */
 export const REWRITE_REVIEW =
 	"Your output did not end with a valid ```json block in the required shape.";
+
+export interface AcceptanceContext {
+	worktree: string;
+	spec: string;
+	dir: string;
+	test: string;
+	outPath: string;
+}
+
+/** 受入テスト作成の依頼。実装役の文脈は渡さない（spec とプロジェクトだけ）。 */
+export function acceptanceLetter(c: AcceptanceContext): string {
+	return `# RELAY: ACCEPTANCE TESTS
+${NOT_A_CHAT}
+You write acceptance tests BEFORE implementation. The feature is NOT implemented yet. Someone else will implement it later and must not be able to edit your tests.
+
+WORKTREE: ${c.worktree}
+SPEC: ${c.spec} (read ALL of it; use its acceptance criteria / Given-When-Then)
+TEST DIR: ${c.worktree}/${c.dir}
+TEST COMMAND: \`${c.test}\` (run from WORKTREE; your tests must be picked up by it)
+
+DO:
+- One acceptance criterion = exactly one test. Copy Given / When / Then 1:1 into the test name and comments.
+- Use the project's existing test framework and conventions. Test behavior from the outside; do not presume internal structure.
+- No skip, no xfail, no always-failing asserts. Each test must fail ONLY because the feature is not implemented yet.
+- Criteria that cannot be checked mechanically (look and feel, UX): do not fake them. List them under MANUAL.
+- Run the test command and confirm your new tests fail.
+
+DO NOT:
+- Change anything outside TEST DIR. Changes outside it abort the whole job.
+- Implement the feature. Commit. Push.
+
+OUTPUT -> ${c.outPath}:
+TESTS:
+- <criterion> -> <file>::<test name>
+MANUAL:
+- <criterion that needs a human check>   (or "- none")
+`;
+}
+
+/** 受入テストが実装前から通ってしまったときの追いの指示。 */
+export const REWRITE_RED =
+	"The test command PASSES although nothing is implemented, so your tests verify nothing. Rewrite them so they fail until the feature in SPEC is implemented (still only inside TEST DIR).";
