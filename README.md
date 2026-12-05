@@ -11,7 +11,7 @@ Self-made Claude Code assets: skills, agents, hooks, a Rust statusline, and keyb
 | `skills/common/` | 両方（Claude / agy）に配るスキル（自作。上流を起点にしたものは下記「備考」参照） |
 | `skills/claude/` | Claude 専用のスキル |
 | `skills/agy/` | agy 専用のスキル |
-| `rules/` | 常時ロードの rules（`~/.claude/rules` から symlink） |
+| `rules/` | 常時ロードの rules（`~/.claude/rules` から symlink、agy へは .md 単位でリンク）。agy は frontmatter の `trigger` が無い rules を黙って捨てるので、各ファイルに `trigger: always_on` を付ける |
 | `agents/` | サブエージェント定義（relay 系、自環境防御用の defense 系） |
 | `cli/` | 同期 CLI（`dotagents sync`） |
 | `claude/statusline/` | Rust 製 statusline（stdin 駆動・低 RSS）。`cargo build --release` で `target/release/statusline` を生成 |

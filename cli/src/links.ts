@@ -106,7 +106,11 @@ function childLinkDirs(ctx: Context): ChildLinkDir[] {
 		},
 		{
 			dir: join(geminiConfig, "rules"),
-			collect: () => collectMarkdown([join(ctx.pub, "rules")]),
+			collect: () =>
+				collectMarkdown([
+					join(ctx.pub, "rules"),
+					join(ctx.root, "rules", "agy"),
+				]),
 		},
 		{
 			dir: join(geminiConfig, "skills"),
