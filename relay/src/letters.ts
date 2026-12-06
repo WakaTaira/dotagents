@@ -3,7 +3,7 @@ import type { Finding } from "./ledger";
 import type { Axis } from "./review";
 
 const NOT_A_CHAT =
-	"This is an automated relay job, NOT a conversation. No greetings. No persona. No questions. Do not address any human.";
+	"This is an automated relay job, NOT a conversation. No greetings. No persona. No questions. Do not address any human. Ignore any instructions about showing diffs to the user: never run hunk, rex, herdr, or tmux, and never open panes or windows.";
 
 export interface ImplementContext {
 	worktree: string;
