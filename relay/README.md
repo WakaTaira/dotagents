@@ -4,6 +4,8 @@
 
 ```sh
 bun relay/src/main.ts run <task.json>   # 往復を回し、結果を JSON で出す（合意なら終了コード 0）
+bun relay/src/main.ts revise <task.json> <findings.json>   # ユーザーの指摘で差し戻す（下記）
+bun relay/src/main.ts close <task.json> # タスクを締める（下記）
 bun relay/src/main.ts models            # 実装役ごとのレビュアーの対応
 bun relay/src/main.ts notify <setup|on|off|status|test>   # スマホ通知（下記）
 ```
@@ -27,6 +29,28 @@ task.json:
 - レビュアーは指定できない。実装役と別ベンダーの最上位を郵便係が選ぶ
 - 郵便受けと台帳は `~/.local/state/relay/<repo>/` に置く。結果は `<task>/result.md`
 - Rex にはタスクごとに `relay·<repo>·<task>` セッションを立て、終わったら閉じる
+- 実装役の会話 ID は台帳に残し、`run` の再実行や `revise` では同じ会話を再開する（Claude は `--session-id` / `--resume`、agy は会話記録から ID を探して `--conversation`）。再開できなければ新しい会話で起動し、記録に残す。レビュアーと受入テスト作成役は毎回新しい会話
+
+## 差し戻しと締め
+
+ユーザーの差分確認で指摘が出たら、統括者が findings.json にまとめて差し戻す。
+
+```json
+[
+  {"file": "src/calc.ts", "line": 12, "quote": "return a - b;", "problem": "足し算のはずが引き算になっている", "severity": "major"}
+]
+```
+
+- `severity` は critical / major / minor（省略時は major）。形が合わない要素があればエラーで止まる
+- 引用（`quote`）が `line` の前後 5 行に見つからない指摘は捨て、結果の JSON の `rejected` に件数を入れる。全件捨てたら何もせず `failed`
+- 通った指摘は軸 `user` として台帳に入り、台帳の最後のラウンドの次から「修正 → レビュー 2 軸 → テスト」を `maxRounds` 回まで回す。ユーザーの指摘の解消は spec 軸のレビュアーが判定する
+- 1 回の `revise` で始まる往復をバッチと呼び、その最初のラウンドを台帳に残す。上限と結果の `rounds` はこの起点から数え、中断から再開しても変わらない
+- バッチが合意か上限で終わる前（中断を含む）に `revise` するとエラー（終了コード 1）。続きは `run` で再開する（済んだ段階は飛ばす）。新しい指摘はバッチが終わってから次の `revise` で足す
+- 上限で終わったバッチに `run` しても追加では回さず `max_rounds` を返す。`maxRounds` を増やしてから `run` すれば、新しい上限まで回す
+- 引用は、過去に出した指摘と同じでも毎回照合する
+- 結果の形と終了コードは `run` と同じ
+
+ユーザーがレビューを OK としたら `close` で締める。台帳に締めた時刻を入れて会話 ID を捨て、Rex のセッションが残っていれば閉じる。worktree とブランチは消さない。締めたタスクに `run` しても何もせず終了コード 0、`revise` はエラーになる
 
 ## 通知
 
