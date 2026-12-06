@@ -1,4 +1,6 @@
 // 郵便係のうち、LLM と Rex を使わずに確かめられる部分の単体テスト。
+
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
 	mkdirSync,
@@ -9,7 +11,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentError, describeFailure } from "../src/agents";
+import {
+	AgentError,
+	describeFailure,
+	findAgyConversation,
+	launchFor,
+} from "../src/agents";
 import { changedOutside } from "../src/git";
 import { Ledger } from "../src/ledger";
 import {
@@ -22,6 +29,7 @@ import {
 import {
 	parseReply,
 	parseReview,
+	parseUserFindings,
 	type RawFinding,
 	verifyQuote,
 } from "../src/review";
@@ -258,5 +266,181 @@ describe("受入テスト作成役", () => {
 			"carbon",
 		]);
 		expect(pickFor("acceptance", "opus", new Set(["neon"]))).toBe("carbon");
+	});
+});
+
+describe("launchFor の会話の指定", () => {
+	test("Claude の新規は --session-id を付ける", () => {
+		const { argv } = launchFor("opus", "/s", { newId: "uuid-1" });
+		expect(argv.slice(-2)).toEqual(["--session-id", "uuid-1"]);
+		expect(argv).not.toContain("--resume");
+	});
+	test("Claude の再開は --resume だけを付ける", () => {
+		const { argv } = launchFor("opus", "/s", {
+			resume: "uuid-1",
+			newId: "uuid-2",
+		});
+		expect(argv.slice(-2)).toEqual(["--resume", "uuid-1"]);
+		expect(argv).not.toContain("--session-id");
+	});
+	test("agy の再開は --conversation を付け、newId は使わない", () => {
+		expect(launchFor("neon", "/s", { resume: "c-1" }).argv.slice(-2)).toEqual([
+			"--conversation",
+			"c-1",
+		]);
+		const fresh = launchFor("neon", "/s", { newId: "x" }).argv;
+		expect(fresh).not.toContain("--conversation");
+		expect(fresh).not.toContain("x");
+	});
+	test("指定が無ければ会話の引数を付けない", () => {
+		const { argv } = launchFor("opus", "/s");
+		expect(argv).not.toContain("--resume");
+		expect(argv).not.toContain("--session-id");
+	});
+});
+
+describe("parseUserFindings", () => {
+	const ok = { file: "a.ts", line: 3, quote: "x", problem: "p" };
+	test("正しい指摘を読み、severity の既定は major", () => {
+		expect(parseUserFindings([ok, { ...ok, severity: "critical" }])).toEqual([
+			{ ...ok, severity: "major" },
+			{ ...ok, severity: "critical" },
+		]);
+	});
+	test("配列でなければエラー", () => {
+		expect(() => parseUserFindings({ findings: [ok] })).toThrow();
+	});
+	test("必須欄が欠けていればエラー", () => {
+		for (const key of ["file", "line", "quote", "problem"]) {
+			const item: Record<string, unknown> = { ...ok };
+			delete item[key];
+			expect(() => parseUserFindings([ok, item])).toThrow(key);
+		}
+	});
+	test("型が違えばエラー", () => {
+		expect(() => parseUserFindings([{ ...ok, line: "3" }])).toThrow("line");
+		expect(() => parseUserFindings([{ ...ok, file: 1 }])).toThrow("file");
+		expect(() => parseUserFindings([{ ...ok, severity: "high" }])).toThrow(
+			"severity",
+		);
+		expect(() => parseUserFindings(["a.ts:3"])).toThrow();
+	});
+});
+
+describe("findAgyConversation", () => {
+	function conversation(
+		brain: string,
+		id: string,
+		file: string,
+		text: string,
+	): void {
+		const logs = join(brain, id, ".system_generated", "logs");
+		mkdirSync(logs, { recursive: true });
+		writeFileSync(join(logs, file), text);
+	}
+	test("impl-in.md のパスを含む会話の ID を返す", () => {
+		const brain = tempDir();
+		const inPath = "/state/repo/task/r0/impl-in.md";
+		conversation(brain, "other", "transcript_full.jsonl", '{"t":"hello"}\n');
+		conversation(
+			brain,
+			"target",
+			"transcript.jsonl",
+			`{"t":"Read ${inPath} and do exactly what it says."}\n`,
+		);
+		expect(findAgyConversation(inPath, brain)).toBe("target");
+	});
+	test("transcript_full.jsonl を優先して読む", () => {
+		const brain = tempDir();
+		const inPath = "/state/r0/impl-in.md";
+		conversation(brain, "c1", "transcript_full.jsonl", inPath);
+		conversation(brain, "c1", "transcript.jsonl", "nothing");
+		expect(findAgyConversation(inPath, brain)).toBe("c1");
+	});
+	test("含む会話が無ければ null", () => {
+		const brain = tempDir();
+		conversation(brain, "c1", "transcript_full.jsonl", "nothing");
+		expect(findAgyConversation("/state/r0/impl-in.md", brain)).toBeNull();
+		expect(findAgyConversation("/x", join(brain, "missing"))).toBeNull();
+	});
+});
+
+describe("Ledger の会話 ID と締め", () => {
+	test("impl_session と closed_at を保存して読み出す", () => {
+		const path = join(tempDir(), "l.sqlite");
+		const ledger = Ledger.open(path, "t");
+		ledger.ensureTask("aaa", "opus", {});
+		expect(ledger.implSession()).toBeNull();
+		expect(ledger.closedAt()).toBeNull();
+		ledger.setImplSession("uuid-1");
+		ledger.close();
+		const again = Ledger.open(path, "t");
+		expect(again.implSession()).toBe("uuid-1");
+		expect(again.base()).toBe("aaa");
+		again.markClosed();
+		expect(again.closedAt()).not.toBeNull();
+		expect(again.implSession()).toBeNull();
+		again.close();
+	});
+	test("古い台帳（列が無い）を開いても列が足される", () => {
+		const path = join(tempDir(), "old.sqlite");
+		const db = new Database(path, { create: true });
+		db.exec(
+			"CREATE TABLE tasks (name TEXT PRIMARY KEY, base TEXT NOT NULL, implementer TEXT NOT NULL, protected_json TEXT NOT NULL, created_at TEXT NOT NULL);",
+		);
+		db.exec("INSERT INTO tasks VALUES ('t', 'aaa', 'opus', '{}', 'now');");
+		db.close();
+		const ledger = Ledger.open(path, "t");
+		expect(ledger.implSession()).toBeNull();
+		ledger.setImplSession("c-1");
+		expect(ledger.implSession()).toBe("c-1");
+		ledger.markClosed();
+		expect(ledger.closedAt()).not.toBeNull();
+		expect(ledger.reviseStart()).toBeNull();
+		ledger.setReviseStart(3);
+		expect(ledger.reviseStart()).toBe(3);
+		ledger.close();
+	});
+	test("revise_start を保存して読み出す", () => {
+		const path = join(tempDir(), "l.sqlite");
+		const ledger = Ledger.open(path, "t");
+		ledger.ensureTask("aaa", "opus", {});
+		expect(ledger.reviseStart()).toBeNull();
+		ledger.setReviseStart(2);
+		ledger.close();
+		const again = Ledger.open(path, "t");
+		expect(again.reviseStart()).toBe(2);
+		again.close();
+	});
+	test("lastRound は段階を記録した最後のラウンド", () => {
+		const ledger = Ledger.open(join(tempDir(), "l.sqlite"), "t");
+		expect(ledger.lastRound()).toBe(0);
+		ledger.markStage(0, "implement");
+		ledger.markStage(2, "review");
+		expect(ledger.lastRound()).toBe(2);
+		ledger.close();
+	});
+});
+
+describe("Ledger のユーザーの指摘", () => {
+	const raw = (
+		problem: string,
+		severity: RawFinding["severity"],
+	): RawFinding => ({ file: "a.ts", line: 2, severity, quote: "x", problem });
+	test("既存の ID に寄せつつ、異議の指摘も開き直して中身をユーザーの指摘で上書きする", () => {
+		const ledger = Ledger.open(join(tempDir(), "l.sqlite"), "t");
+		const id = ledger.addFinding("spec", raw("old", "minor"), 1);
+		ledger.setStatus(id, "disputed", "r");
+		expect(ledger.addUserFinding(raw("new", "major"), 2)).toBe(id);
+		const f = ledger.findings()[0];
+		expect([f.axis, f.severity, f.problem, f.status, f.reason]).toEqual([
+			"user",
+			"major",
+			"new",
+			"open",
+			"",
+		]);
+		expect(ledger.blockingCount()).toBe(1);
+		ledger.close();
 	});
 });

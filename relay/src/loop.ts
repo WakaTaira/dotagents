@@ -5,7 +5,9 @@ import {
 	AgentError,
 	ask,
 	askAgain,
+	type Conversation,
 	describeFailure,
+	findAgyConversation,
 	launchFor,
 	waitReady,
 } from "./agents";
@@ -26,12 +28,19 @@ import {
 	REWRITE_REVIEW,
 	reviewLetter,
 } from "./letters";
-import { candidatesFor, pickFor, type Role, sameVendor } from "./models";
+import {
+	candidatesFor,
+	pickFor,
+	type Role,
+	sameVendor,
+	vendorOf,
+} from "./models";
 import { roundDir, type TaskPaths, taskPaths } from "./paths";
 import {
 	type Axis,
 	parseReply,
 	parseReview,
+	type RawFinding,
 	type ReviewOut,
 	verifyQuote,
 } from "./review";
@@ -51,6 +60,14 @@ const IMPLEMENT_TIMEOUT_MS = 60 * 60_000;
 const REVIEW_TIMEOUT_MS = 30 * 60_000;
 const TEST_TIMEOUT_MS = 30 * 60_000;
 const GUARD_QUOTE = "(protected file was modified)";
+/** 差し戻しのラウンドの段階名。run の "fix"（レビューのあとの修正）と区別する。 */
+const REVISE_FIX = "revise-fix";
+/** 差し戻しのラウンドを始めた印。修正より前に記録する。 */
+const REVISE_ROUND = "revise-round";
+/** 差し戻しのラウンドで、レビューとテストの判定まで終えた印。 */
+const ROUND_END = "end";
+/** 差し戻しのラウンドを合意で終えた印。 */
+const REVISE_AGREED = "revise-agreed";
 
 export type Outcome = "agreed" | "max_rounds" | "failed" | "acceptance_only";
 
@@ -59,16 +76,80 @@ export interface RunResult {
 	rounds: number;
 	resultPath: string;
 	diffPath: string;
+	/** revise で、引用が見つからず捨てたユーザーの指摘の件数。 */
+	rejected?: number;
 }
 
 /** 1 タスクを最初から（または台帳の続きから）最後まで回す。 */
 export async function runTask(task: Task): Promise<RunResult> {
+	return withRun(task, (run) => run.execute());
+}
+
+/** ユーザーの指摘で差し戻し、実装役の会話を再開して直させる。締めたタスクや未実行のタスクはエラー。 */
+export async function reviseTask(
+	task: Task,
+	findings: RawFinding[],
+): Promise<RunResult> {
+	return withRun(task, (run, ledger) => {
+		if (ledger.closedAt())
+			throw new Error(`締めたタスクは差し戻せない: ${task.name}`);
+		if (!ledger.stageDone(0, "implement"))
+			throw new Error(`初回の実装が済んでいないタスク: ${task.name}`);
+		return run.revise(findings);
+	});
+}
+
+/** タスクを締めたかどうか。 */
+export function isClosed(task: Task): boolean {
+	const paths = taskPaths(task.repoKey, task.name);
+	const ledger = Ledger.open(paths.ledger, task.name);
+	try {
+		return ledger.closedAt() !== null;
+	} finally {
+		ledger.close();
+	}
+}
+
+/** タスクを締める。実装役の会話 ID を捨て、Rex のセッションが残っていれば閉じる。worktree とブランチは残す。 */
+export function closeTask(task: Task): void {
+	const paths = taskPaths(task.repoKey, task.name);
+	const ledger = Ledger.open(paths.ledger, task.name);
+	try {
+		if (ledger.base() === null)
+			throw new Error(`まだ run していないタスク: ${task.name}`);
+		ledger.markClosed();
+	} finally {
+		ledger.close();
+	}
+	closeLeftSession(sessionLabel(task));
+}
+
+/** 残っている Rex セッションを閉じる。Rex が動いていないなどで閉じられなくても、締めは済んでいるので警告に留める。 */
+function closeLeftSession(label: string): void {
+	try {
+		const session = findSession(label);
+		if (session) killSession(session);
+	} catch (error) {
+		console.error(
+			`Rex のセッション ${label} を閉じられなかった: ${(error as Error).message}`,
+		);
+	}
+}
+
+function sessionLabel(task: Task): string {
+	return `relay·${task.repoKey}·${task.name}`;
+}
+
+async function withRun(
+	task: Task,
+	body: (run: Run, ledger: Ledger) => Promise<RunResult>,
+): Promise<RunResult> {
 	const paths = taskPaths(task.repoKey, task.name);
 	mkdirSync(paths.taskDir, { recursive: true });
 	const ledger = Ledger.open(paths.ledger, task.name);
 	const run = new Run(task, paths, ledger);
 	try {
-		return await run.execute();
+		return await body(run, ledger);
 	} finally {
 		run.dispose();
 		ledger.close();
@@ -83,6 +164,9 @@ class Run {
 	private base = "";
 	private protectedPrint: Record<string, string> = {};
 	private rounds = 0;
+	private rejected: number | undefined;
+	/** 新規に起動した Claude の会話 ID。最初の依頼を送り終えるまで台帳に入れない（会話が保存される前に再開しないため）。 */
+	private pendingSession: string | undefined;
 
 	constructor(
 		private readonly task: Task,
@@ -96,13 +180,69 @@ class Run {
 			this.task.implementer,
 			{},
 		).base;
-		try {
+		return this.guarded(async () => {
 			await this.startSession();
 			await this.acceptanceOnce();
 			this.fixProtectedBaseline();
 			if (this.task.acceptance?.only) return this.finish("acceptance_only");
 			await this.implementOnce();
+			if (this.ledger.reviseStart() !== null) return await this.reviseLoop();
 			return await this.reviewLoop();
+		});
+	}
+
+	/** 差し戻しのバッチの上限のラウンド。maxRounds を増やせば上限も延びる。 */
+	private reviseLast(start: number): number {
+		return start + this.task.maxRounds - 1;
+	}
+
+	/** 差し戻しのバッチが、合意か上限で終わる前（中断を含む）か。 */
+	private reviseUnfinished(): boolean {
+		const start = this.ledger.reviseStart();
+		if (start === null) return false;
+		const latest = this.ledger.lastRound();
+		if (!this.ledger.stageDone(latest, ROUND_END)) return true;
+		return (
+			!this.ledger.stageDone(latest, REVISE_AGREED) &&
+			latest < this.reviseLast(start)
+		);
+	}
+
+	/**
+	 * ユーザーの指摘を台帳に足し、新しいバッチとして台帳の最後のラウンドの次から「修正 → レビュー → テスト」を回す。
+	 * 未完了のバッチがあればエラーにする。引用は毎回照合し、見つからない指摘は捨て、全件捨てたら何もせず failed にする。
+	 */
+	async revise(raws: RawFinding[]): Promise<RunResult> {
+		if (this.reviseUnfinished())
+			throw new Error(
+				`未完了の差し戻しがある。\`relay-post run\` で続きを再開せよ: ${this.task.name}`,
+			);
+		this.base = this.ledger.base() ?? "";
+		this.protectedPrint = this.ledger.protectedPrint();
+		const verified = raws.filter((raw) => verifyQuote(this.task.worktree, raw));
+		this.rejected = raws.length - verified.length;
+		if (this.rejected > 0)
+			this.ledger.note(
+				`差し戻し: 引用が見つからない指摘を捨てた（${this.rejected} 件）`,
+			);
+		if (verified.length === 0) return this.finish("failed");
+		const start = this.ledger.lastRound() + 1;
+		this.ledger.markStage(start, REVISE_ROUND);
+		this.ledger.setReviseStart(start);
+		for (const raw of verified) this.ledger.addUserFinding(raw, start);
+		log(
+			`差し戻し: ユーザーの指摘 ${verified.length} 件を r${start} から直させる`,
+		);
+		return this.guarded(async () => {
+			await this.startSession();
+			return await this.reviseLoop();
+		});
+	}
+
+	/** 中断を記録して failed にする。AgentError なら画面を残す。 */
+	private async guarded(work: () => Promise<RunResult>): Promise<RunResult> {
+		try {
+			return await work();
 		} catch (error) {
 			if (error instanceof AgentError) {
 				writeFileSync(
@@ -116,26 +256,104 @@ class Run {
 	}
 
 	dispose(): void {
-		this.watcher?.close();
-		if (this.session) killSession(this.session);
+		this.stopSession();
 	}
 
-	/** タスク専用の Rex セッションを立て、実装役を起動する。前回の残りは閉じる。 */
+	/**
+	 * タスク専用の Rex セッションを立て、実装役を起動する。前回の残りは閉じる。
+	 * 台帳に会話 ID があれば再開し、再開できなければ新しい会話で起動し直す。
+	 */
 	private async startSession(): Promise<void> {
-		const label = `relay·${this.task.repoKey}·${this.task.name}`;
+		const label = sessionLabel(this.task);
 		const stale = findSession(label);
 		if (stale) killSession(stale);
+		const saved = this.ledger.implSession();
+		if (saved) {
+			try {
+				await this.launchImplementer(label, { resume: saved });
+				log(`セッション ${label} を開始（実装役の会話を再開）`);
+				return;
+			} catch (error) {
+				// 再開の起動はすぐ終了してペインごと消えることがあり、rex の失敗（AgentError でない）も含めて新規へ落とす
+				if (error instanceof AgentError)
+					writeFileSync(
+						join(this.paths.taskDir, "resume-error-screen.txt"),
+						error.screen,
+					);
+				this.ledger.note(
+					`実装役の会話（${saved}）を再開できず新規で起動: ${(error as Error).message}`,
+				);
+				this.ledger.setImplSession(null);
+				this.stopSession();
+				// rex の途中で失敗するとセッションの ID を受け取れていないため、ラベルで探して閉じる
+				closeLeftSession(label);
+			}
+		}
+		const newId =
+			vendorOf(this.task.implementer) === "claude"
+				? crypto.randomUUID()
+				: undefined;
+		await this.launchImplementer(label, { newId });
+		this.pendingSession = newId;
+		log(`セッション ${label} を開始`);
+	}
+
+	/** 実装役のペインでセッションを立て、入力を受け付けるまで待つ。 */
+	private async launchImplementer(
+		label: string,
+		conversation: Conversation,
+	): Promise<void> {
 		const model = this.task.implementer;
 		this.implementer = newSession(
 			label,
 			`impl · ${model}`,
 			this.task.worktree,
-			launchFor(model, this.paths.root),
+			launchFor(model, this.paths.root, conversation),
 		);
 		this.session = this.implementer.session;
 		this.watcher = new StatusWatcher(this.session);
-		log(`セッション ${label} を開始`);
 		await waitReady(this.implementer);
+	}
+
+	/** 立てたセッションと監視を片付ける。 */
+	private stopSession(): void {
+		this.watcher?.close();
+		this.watcher = null;
+		const session = this.session;
+		this.session = "";
+		this.implementer = null;
+		if (!session) return;
+		try {
+			killSession(session);
+		} catch (error) {
+			// 起動したプログラムが終了して、セッションが既に消えていることがある
+			log(`セッションを閉じられなかった: ${(error as Error).message}`);
+		}
+	}
+
+	/**
+	 * 実装役に依頼を送り終えたあとに、会話 ID を台帳に残す。
+	 * Claude は起動時に決めた ID を、agy は会話記録から探した ID を入れる。
+	 */
+	private rememberConversation(inPath: string): void {
+		if (this.ledger.implSession()) return;
+		if (vendorOf(this.task.implementer) === "claude") {
+			if (this.pendingSession) this.ledger.setImplSession(this.pendingSession);
+			return;
+		}
+		let id: string | null = null;
+		try {
+			id = findAgyConversation(inPath);
+		} catch (error) {
+			this.ledger.note(
+				`agy の会話記録を読めなかった: ${(error as Error).message}`,
+			);
+		}
+		if (id) this.ledger.setImplSession(id);
+		else
+			this.ledger.note(
+				`agy の会話 ID が見つからない（${inPath}）。次回は新しい会話で起動する`,
+			);
 	}
 
 	/**
@@ -225,11 +443,12 @@ class Run {
 	private async implementOnce(): Promise<void> {
 		if (this.ledger.stageDone(0, "implement")) return;
 		const dir = this.ensureRoundDir(0);
+		const inPath = join(dir, "impl-in.md");
 		log("実装を依頼");
 		await ask(
 			this.requireImplementer(),
 			this.requireWatcher(),
-			join(dir, "impl-in.md"),
+			inPath,
 			join(dir, "impl-out.md"),
 			implementLetter({
 				...this.implementContext(),
@@ -237,26 +456,14 @@ class Run {
 			}),
 			IMPLEMENT_TIMEOUT_MS,
 		);
+		this.rememberConversation(inPath);
 		this.ledger.markStage(0, "implement");
 	}
 
 	private async reviewLoop(): Promise<RunResult> {
 		for (let round = 1; round <= this.task.maxRounds; round++) {
 			this.rounds = round;
-			const dir = this.ensureRoundDir(round);
-			const diffPath = join(dir, "diff.patch");
-			writeFileSync(diffPath, diffFromBase(this.task.worktree, this.base));
-			this.checkGuard(round);
-			if (!this.ledger.stageDone(round, "review")) {
-				await Promise.all(
-					AXES.map((axis) => this.review(round, axis, diffPath)),
-				);
-				this.ledger.markStage(round, "review");
-			}
-			const tests = this.runTests(dir);
-			log(
-				`r${round}: ブロッキング ${this.ledger.blockingCount()} 件、テスト ${tests.ok ? "成功" : "失敗"}`,
-			);
+			const tests = await this.reviewAndTest(round);
 			if (this.ledger.blockingCount() === 0 && tests.ok)
 				return this.finish("agreed");
 			if (round === this.task.maxRounds) break;
@@ -266,6 +473,61 @@ class Run {
 			}
 		}
 		return this.finish("max_rounds");
+	}
+
+	/**
+	 * 差し戻しのバッチの往復。各ラウンドは「修正 → レビュー → テスト → 合意 / 上限」の順で回す。
+	 * 起点と上限は台帳のバッチの起点から決め、判定まで済んだラウンドは飛ばす（最後に判定したラウンドは確かめ直す）。
+	 */
+	private async reviseLoop(): Promise<RunResult> {
+		const start = this.ledger.reviseStart();
+		if (start === null) throw new Error("差し戻しのバッチが台帳に無い");
+		const last = this.reviseLast(start);
+		const latest = this.ledger.lastRound();
+		for (let round = start; round <= last; round++) {
+			this.rounds = round - start + 1;
+			if (this.ledger.stageDone(round, ROUND_END) && round < latest) continue;
+			const tests = await this.reviseRound(round);
+			if (this.ledger.blockingCount() === 0 && tests.ok) {
+				this.ledger.markStage(round, REVISE_AGREED);
+				return this.finish("agreed");
+			}
+		}
+		return this.finish("max_rounds");
+	}
+
+	/** 差し戻しの 1 ラウンド。済んだ段階は飛ばす。 */
+	private async reviseRound(
+		round: number,
+	): Promise<{ ok: boolean; log: string }> {
+		const dir = this.ensureRoundDir(round);
+		this.ledger.markStage(round, REVISE_ROUND);
+		if (!this.ledger.stageDone(round, REVISE_FIX)) {
+			await this.fix(round, this.runTests(dir, "pre-fix-test.log"));
+			this.ledger.markStage(round, REVISE_FIX);
+		}
+		const tests = await this.reviewAndTest(round);
+		this.ledger.markStage(round, ROUND_END);
+		return tests;
+	}
+
+	/** 差分を取り、保護ファイルを確かめ、2 軸のレビュー（済んでいれば飛ばす）とテストを回す。 */
+	private async reviewAndTest(
+		round: number,
+	): Promise<{ ok: boolean; log: string }> {
+		const dir = this.ensureRoundDir(round);
+		const diffPath = join(dir, "diff.patch");
+		writeFileSync(diffPath, diffFromBase(this.task.worktree, this.base));
+		this.checkGuard(round);
+		if (!this.ledger.stageDone(round, "review")) {
+			await Promise.all(AXES.map((axis) => this.review(round, axis, diffPath)));
+			this.ledger.markStage(round, "review");
+		}
+		const tests = this.runTests(dir);
+		log(
+			`r${round}: ブロッキング ${this.ledger.blockingCount()} 件、テスト ${tests.ok ? "成功" : "失敗"}`,
+		);
+		return tests;
 	}
 
 	/** 保護対象のファイルが書き換えられていたら、取り下げられない Critical として載せる。 */
@@ -357,7 +619,7 @@ class Run {
 			const outPath = join(dir, `review-${axis}-out.md`);
 			const previous = this.ledger
 				.findings()
-				.filter((f) => f.axis === axis && f.status !== "resolved");
+				.filter((f) => judgedBy(f, axis) && f.status !== "resolved");
 			log(`r${round}: ${axis} のレビューを ${model} に依頼`);
 			const body = reviewLetter({
 				axis,
@@ -399,7 +661,7 @@ class Run {
 		const mine = new Map(
 			this.ledger
 				.findings()
-				.filter((f) => f.axis === axis)
+				.filter((f) => judgedBy(f, axis))
 				.map((f) => [f.id, f]),
 		);
 		for (const v of out.verdicts) {
@@ -447,6 +709,7 @@ class Run {
 		const dir = roundDir(this.paths, round);
 		const findings = this.ledger.pending();
 		const outPath = join(dir, "impl-out.md");
+		const inPath = join(dir, "impl-in.md");
 		log(`r${round}: 修正を依頼（${findings.length} 件）`);
 		const body = fixLetter({
 			...this.implementContext(),
@@ -459,11 +722,12 @@ class Run {
 		const text = await ask(
 			this.requireImplementer(),
 			this.requireWatcher(),
-			join(dir, "impl-in.md"),
+			inPath,
 			outPath,
 			body,
 			IMPLEMENT_TIMEOUT_MS,
 		);
+		this.rememberConversation(inPath);
 		const replies = parseReply(text);
 		for (const f of findings) {
 			const reply = replies.get(f.id);
@@ -498,6 +762,7 @@ class Run {
 			rounds: this.rounds,
 			resultPath: this.paths.result,
 			diffPath,
+			...(this.rejected === undefined ? {} : { rejected: this.rejected }),
 		};
 	}
 
@@ -525,6 +790,11 @@ class Run {
 		if (!this.watcher) throw new Error("イベントの監視が始まっていない");
 		return this.watcher;
 	}
+}
+
+/** その軸のレビュアーが判定する指摘か。ユーザーの指摘は仕様軸のレビュアーが判定する。 */
+function judgedBy(f: Finding, axis: Axis): boolean {
+	return f.axis === axis || (f.axis === "user" && axis === "spec");
 }
 
 function findingRow(f: Finding): string {
