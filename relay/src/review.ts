@@ -88,6 +88,39 @@ function toFinding(v: unknown): RawFinding | null {
 	};
 }
 
+/**
+ * ユーザーの指摘（findings.json の中身）を読む。形が合わない要素は黙って捨てずにエラーにする。
+ * severity は省略時に major とする。
+ */
+export function parseUserFindings(data: unknown): RawFinding[] {
+	if (!Array.isArray(data)) throw new Error("findings.json は指摘の配列にする");
+	if (data.length === 0) throw new Error("findings.json に指摘が 1 件も無い");
+	return data.map((item, i) => toUserFinding(item, i));
+}
+
+function toUserFinding(item: unknown, index: number): RawFinding {
+	const where = `findings.json の ${index} 番目`;
+	if (typeof item !== "object" || item === null || Array.isArray(item))
+		throw new Error(`${where}はオブジェクトにする`);
+	const o = item as Record<string, unknown>;
+	for (const key of ["file", "quote", "problem"]) {
+		if (typeof o[key] !== "string" || (o[key] as string).trim() === "")
+			throw new Error(`${where}の ${key} は空でない文字列にする`);
+	}
+	if (typeof o.line !== "number" || !Number.isInteger(o.line) || o.line < 1)
+		throw new Error(`${where}の line は 1 以上の整数にする`);
+	const severity = o.severity ?? "major";
+	if (typeof severity !== "string" || !SEVERITIES.includes(severity))
+		throw new Error(`${where}の severity は critical / major / minor にする`);
+	return {
+		file: (o.file as string).trim(),
+		line: o.line,
+		severity: severity as Severity,
+		quote: o.quote as string,
+		problem: o.problem as string,
+	};
+}
+
 /** 空白の違いを無視して比べるための正規化。 */
 export function normalizeQuote(s: string): string {
 	return s.replace(/\s+/g, " ").trim();
