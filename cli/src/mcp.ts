@@ -45,7 +45,21 @@ function loadServers(ctx: Context, harness: Harness): ServerMap {
 		if (config === null) continue;
 		Object.assign(servers, serversOf(config, path));
 	}
-	return servers;
+	return forOs(servers, ctx.os);
+}
+
+/**
+ * サーバーの `os`（対象 OS の配列）を見て、今の OS 向けでないものを除き、`os` 自体は取り去る。
+ * `os` が無いサーバーはすべての OS に配る。
+ */
+function forOs(servers: ServerMap, os: Context["os"]): ServerMap {
+	const result: ServerMap = {};
+	for (const [name, server] of Object.entries(servers)) {
+		const { os: targets, ...rest } = server;
+		if (Array.isArray(targets) && !targets.includes(os)) continue;
+		result[name] = rest;
+	}
+	return result;
 }
 
 /** 設定ファイルの mcpServers を検証して取り出す。 */

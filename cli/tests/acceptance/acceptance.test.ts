@@ -508,6 +508,52 @@ describe("dotagents 受け入れ条件", () => {
 		TIMEOUT_MS,
 	);
 
+	test(
+		"AC-10c Given os: [linux] のサーバーと os 指定なしのサーバー / When linux と windows で sync / Then linux では両方（os キーは書かない）、windows では os 指定なしだけ",
+		() => {
+			const spec = (): FixtureSpec => ({
+				private: basePrivate({
+					"mcp/common.json": {
+						mcpServers: {
+							"fake-linux-only": {
+								type: "stdio",
+								command: "fake-cmd",
+								os: ["linux"],
+							},
+							"fake-any": { type: "stdio", command: "fake-any" },
+						},
+					},
+				}),
+				pub: basePub(),
+			});
+			const claudeServers = (fx: ReturnType<typeof setup>) =>
+				readJson(join(fx.home, ".claude.json")).mcpServers as Record<
+					string,
+					Record<string, unknown>
+				>;
+
+			// When / Then: linux では両方が配られ、os キーは取り去られる
+			const linux = setup(spec());
+			runCli(linux, ["sync"], { os: "linux" });
+			const onLinux = claudeServers(linux);
+			expect(Object.keys(onLinux).sort()).toEqual([
+				"fake-any",
+				"fake-linux-only",
+			]);
+			expect(onLinux["fake-linux-only"]).not.toHaveProperty("os");
+			const agy = readJson(
+				join(linux.home, ".gemini", "config", "mcp_config.json"),
+			).mcpServers as Record<string, unknown>;
+			expect(Object.keys(agy).sort()).toEqual(["fake-any", "fake-linux-only"]);
+
+			// When / Then: windows では os 指定なしだけが配られる
+			const windows = setup(spec());
+			runCli(windows, ["sync"], { os: "windows" });
+			expect(Object.keys(claudeServers(windows))).toEqual(["fake-any"]);
+		},
+		TIMEOUT_MS,
+	);
+
 	/** 受け入れ条件 11〜14 が共有する口調まわりの偽 repo。 */
 	function styleRepo(home: FixtureSpec["home"] = {}): FixtureSpec {
 		return {
