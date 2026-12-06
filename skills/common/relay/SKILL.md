@@ -136,7 +136,7 @@ relay を実行している間は、各ターンの最終行に次の 1 行を�
 - **BLOCKED(PERMISSION)**: 権限確認で停止した
 - **BLOCKED(STUCK)**: 同一タスクが 2 回 failed / max_rounds になった
 
-本文中で宣言を引用するときは行頭に置かない（誤通知の原因になる）。DONE / BLOCKED の行は Stop hook（dotagents の `hooks/relay-notify.js`。Claude Code と agy の両方に登録してある）が通知に使う。通知はデスクトップに加え、ntfy でスマホにも届く（`relay-post notify off` / `on` で全ホストまとめて止める・戻す）。ntfy.sh には通知文がそのまま渡るため、hook の定型文以上の情報を通知に載せない。
+本文中で宣言を引用するときは行頭に置かない（誤通知の原因になる）。DONE / BLOCKED の行は Stop hook（dotagents の `pub/hooks/relay-notify.js`。Claude Code と agy の両方に登録してある）が通知に使う。通知はデスクトップに加え、ntfy でスマホにも届く（`relay-post notify off` / `on` で全ホストまとめて止める・戻す）。ntfy.sh には通知文がそのまま渡るため、hook の定型文以上の情報を通知に載せない。
 
 ### 開始前チェック
 
