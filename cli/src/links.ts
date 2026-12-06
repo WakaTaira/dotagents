@@ -89,12 +89,11 @@ function fixedLinks(ctx: Context): LinkSpec[] {
 }
 
 /**
- * agy の hooks.json のリンク。~/.gemini/config に加え、T3 Code が agy ごとに作る専用の設定フォルダ
- * （~/.t3/userdata/providers/antigravity/<ハッシュ>/config）にも張る。T3 は skills だけをつなぎ、
- * hooks は隔離するため、張らないと T3 の中の agy で Stop hook が動かない。
+ * agy の設定フォルダの一覧。~/.gemini/config に加え、T3 Code が agy ごとに作る専用の設定フォルダ
+ * （~/.t3/userdata/providers/antigravity/<ハッシュ>/config）も含める。T3 は skills だけをつなぎ、
+ * hooks と rules は隔離するため、ここにも張らないと T3 の中の agy で hook とルールが効かない。
  */
-function agyHooksLinks(ctx: Context): LinkSpec[] {
-	const target = join(ctx.root, "settings", "agy", "hooks.json");
+function agyConfigDirs(ctx: Context): string[] {
 	const configs = [join(ctx.home, ".gemini", "config")];
 	const t3Profiles = join(
 		ctx.home,
@@ -106,7 +105,16 @@ function agyHooksLinks(ctx: Context): LinkSpec[] {
 	for (const name of listChildren(t3Profiles, (s) => s.isDirectory())) {
 		configs.push(join(t3Profiles, name, "config"));
 	}
-	return configs.map((dir) => ({ dest: join(dir, "hooks.json"), target }));
+	return configs;
+}
+
+/** agy の hooks.json のリンク。設定フォルダごとに張る。 */
+function agyHooksLinks(ctx: Context): LinkSpec[] {
+	const target = join(ctx.root, "settings", "agy", "hooks.json");
+	return agyConfigDirs(ctx).map((dir) => ({
+		dest: join(dir, "hooks.json"),
+		target,
+	}));
 }
 
 /**
@@ -126,14 +134,14 @@ function childLinkDirs(ctx: Context): ChildLinkDir[] {
 			collect: () =>
 				collectMarkdown([join(ctx.pub, "agents"), join(ctx.root, "agents")]),
 		},
-		{
-			dir: join(geminiConfig, "rules"),
+		...agyConfigDirs(ctx).map((config) => ({
+			dir: join(config, "rules"),
 			collect: () =>
 				collectMarkdown([
 					join(ctx.pub, "rules"),
 					join(ctx.root, "rules", "agy"),
 				]),
-		},
+		})),
 		{
 			dir: join(geminiConfig, "skills"),
 			collect: () => collectSkills(ctx, "agy"),
