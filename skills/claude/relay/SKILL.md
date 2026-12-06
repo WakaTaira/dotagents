@@ -97,9 +97,9 @@ relay-post run <task.json>
 - 同一タスクが 2 回 failed / max_rounds になったとき
 - 破壊的操作（削除、履歴改変、外部公開）が必要になったとき
 
-## 自走モード（無人運転）
+## 自走の規律
 
-ユーザーが /goal と併用して発動したとき、または無人での連続実行を明示したときだけ、以下を追加する。通常の relay の実行や、relay が終わったあとの会話には適用しない。
+relay は常に自走で進める（/goal との併用は任意）。ユーザーは走行中の成果を随時見ず、停止点で RELAY-STATUS の通知を受けて戻ってくる。以下は relay の実行中だけに適用し、relay が終わったあと（DONE を宣言したあと）の会話には適用しない。
 
 ### 台帳の永続化
 
@@ -107,7 +107,7 @@ Step 1 のタスク分解表を TaskCreate で Task 台帳にも登録する（1
 
 ### 状態宣言
 
-自走モードで relay を実行している間だけ、各ターンの最終行に次の 1 行を出す。relay を終えたあと（DONE を宣言したあと）の応答には付けない。
+relay を実行している間は、各ターンの最終行に次の 1 行を出す。Step 5 の停止点に達したら、対応する DONE / BLOCKED を宣言して止まる（これが欠けると通知が飛ばない）。relay を終えたあと（DONE を宣言したあと）の応答や、relay と無関係な会話には付けない。
 
 `RELAY-STATUS: RUNNING | DONE | BLOCKED(DESIGN | MANUAL-TEST | PERMISSION | STUCK)`
 
@@ -124,7 +124,7 @@ Step 1 のタスク分解表を TaskCreate で Task 台帳にも登録する（1
 
 走り出す前に、`relay-post`・`git worktree`・完了条件のコマンドが権限プロンプトなしで実行できるかを確かめ、未許可のものはまとめてユーザーに確認する。
 
-### 推奨 /goal 条件（定型）
+### 推奨 /goal 条件（併用するとき）
 
 ```
 /goal RELAY-STATUS: DONE または BLOCKED が宣言されている
