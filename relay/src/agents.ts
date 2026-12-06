@@ -1,5 +1,14 @@
 // エージェント（Claude Code / agy）の起動、起動直後の確認画面の処理、手紙の受け渡し。
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { modelId, vendorOf } from "./models";
 import {
 	capture,
@@ -10,11 +19,22 @@ import {
 	sendLine,
 } from "./rex";
 
+/** 会話の続きを扱う指定。resume は再開する会話 ID、newId は新規に使う会話 ID（Claude のみ）。 */
+export interface Conversation {
+	resume?: string;
+	newId?: string;
+}
+
 /**
  * モデルに合わせた起動コマンド。口調は外す。
  * CLAUDE_CODE_DISABLE_TERMINAL_TITLE は付けない（Rex への working / done の通知まで止まり、完了を検出できなくなる）。
+ * resume があれば再開の引数を付け、newId は無視する。agy は起動時に ID を指定できないため newId を使わない。
  */
-export function launchFor(model: string, stateRoot: string): Launch {
+export function launchFor(
+	model: string,
+	stateRoot: string,
+	conversation: Conversation = {},
+): Launch {
 	const id = modelId(model);
 	if (vendorOf(model) === "claude") {
 		return {
@@ -28,14 +48,82 @@ export function launchFor(model: string, stateRoot: string): Launch {
 				"auto",
 				"--settings",
 				JSON.stringify({ outputStyle: "default" }),
+				...claudeConversationArgs(conversation),
 			],
 			env: {},
 		};
 	}
 	return {
-		argv: ["agy", "--model", id, "--add-dir", stateRoot, "--mode", "auto"],
+		argv: [
+			"agy",
+			"--model",
+			id,
+			"--add-dir",
+			stateRoot,
+			"--mode",
+			"auto",
+			...(conversation.resume ? ["--conversation", conversation.resume] : []),
+		],
 		env: {},
 	};
+}
+
+function claudeConversationArgs(c: Conversation): string[] {
+	if (c.resume) return ["--resume", c.resume];
+	if (c.newId) return ["--session-id", c.newId];
+	return [];
+}
+
+/** agy の会話記録の置き場所。 */
+export function agyBrainRoot(): string {
+	return join(homedir(), ".gemini", "antigravity-cli", "brain");
+}
+
+const AGY_TRANSCRIPTS = ["transcript_full.jsonl", "transcript.jsonl"];
+
+/**
+ * agy の会話記録から、inPath（初回の依頼の絶対パス）を含む会話の ID を探す。
+ * 複数当たれば最も新しく更新されたものを採る。見つからなければ null。
+ */
+export function findAgyConversation(
+	inPath: string,
+	brainRoot: string = agyBrainRoot(),
+): string | null {
+	if (!existsSync(brainRoot)) return null;
+	let best: { id: string; mtime: number } | null = null;
+	for (const id of readdirSync(brainRoot)) {
+		const mtime = matchingTranscriptMtime(join(brainRoot, id), inPath);
+		if (mtime !== null && (!best || mtime > best.mtime)) best = { id, mtime };
+	}
+	return best?.id ?? null;
+}
+
+/**
+ * 会話の記録が inPath を含めば、その更新時刻を返す。含まない・読めないなら null。
+ * brain は他の agy の会話と共有のため、読む間に消えたものは黙って飛ばす。
+ */
+function matchingTranscriptMtime(
+	conversationDir: string,
+	inPath: string,
+): number | null {
+	try {
+		const transcript = agyTranscript(conversationDir);
+		if (!transcript || !readFileSync(transcript, "utf8").includes(inPath))
+			return null;
+		return statSync(transcript).mtimeMs;
+	} catch {
+		return null;
+	}
+}
+
+/** 会話ディレクトリの記録ファイル（transcript_full.jsonl を優先）。無ければ null。 */
+function agyTranscript(conversationDir: string): string | null {
+	const logs = join(conversationDir, ".system_generated", "logs");
+	for (const name of AGY_TRANSCRIPTS) {
+		const path = join(logs, name);
+		if (existsSync(path) && statSync(path).isFile()) return path;
+	}
+	return null;
 }
 
 /** 起動直後に出る確認画面と、その通し方。上から順に照合する。 */
@@ -53,6 +141,10 @@ const DIALOGS: { match: RegExp; keys: string[] }[] = [
 /** 入力を受け付ける状態の目印。Claude はフッター、agy はショートカット案内。 */
 const READY = /shift\+tab to cycle|\? for shortcuts/;
 
+/** 会話の再開に失敗したときの画面の目印。待ち切らずに失敗として扱う。 */
+const LAUNCH_ERROR =
+	/No conversation found|conversation (?:was )?not found|could not (?:resume|find conversation)/i;
+
 const POLL_MS = 1000;
 const READY_TIMEOUT_MS = 120_000;
 
@@ -68,6 +160,8 @@ export async function waitReady(pane: Pane): Promise<void> {
 			continue;
 		}
 		if (READY.test(screen)) return;
+		if (LAUNCH_ERROR.test(screen))
+			throw new AgentError("起動時にエラーが出た", capture(pane));
 		await Bun.sleep(POLL_MS);
 	}
 	throw new AgentError(
