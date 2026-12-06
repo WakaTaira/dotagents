@@ -84,11 +84,29 @@ function fixedLinks(ctx: Context): LinkSpec[] {
 			dest: join(ctx.home, ".gemini", "AGENTS.md"),
 			target: join(p, "AGENTS.md"),
 		},
-		{
-			dest: join(ctx.home, ".gemini", "config", "hooks.json"),
-			target: join(p, "settings", "agy", "hooks.json"),
-		},
+		...agyHooksLinks(ctx),
 	];
+}
+
+/**
+ * agy の hooks.json のリンク。~/.gemini/config に加え、T3 Code が agy ごとに作る専用の設定フォルダ
+ * （~/.t3/userdata/providers/antigravity/<ハッシュ>/config）にも張る。T3 は skills だけをつなぎ、
+ * hooks は隔離するため、張らないと T3 の中の agy で Stop hook が動かない。
+ */
+function agyHooksLinks(ctx: Context): LinkSpec[] {
+	const target = join(ctx.root, "settings", "agy", "hooks.json");
+	const configs = [join(ctx.home, ".gemini", "config")];
+	const t3Profiles = join(
+		ctx.home,
+		".t3",
+		"userdata",
+		"providers",
+		"antigravity",
+	);
+	for (const name of listChildren(t3Profiles, (s) => s.isDirectory())) {
+		configs.push(join(t3Profiles, name, "config"));
+	}
+	return configs.map((dir) => ({ dest: join(dir, "hooks.json"), target }));
 }
 
 /**
