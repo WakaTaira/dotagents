@@ -118,7 +118,7 @@ Step 1 のタスク分解表を TaskCreate で Task 台帳にも登録する（1
 - **BLOCKED(PERMISSION)**: 権限確認で停止した
 - **BLOCKED(STUCK)**: 同一タスクが 2 回 failed / max_rounds になった
 
-本文中で宣言を引用するときは行頭に置かない（誤通知の原因になる）。DONE / BLOCKED の行は Stop hook（`~/.config/dotagents/hooks/relay-notify.js`）が通知に使う。
+本文中で宣言を引用するときは行頭に置かない（誤通知の原因になる）。DONE / BLOCKED の行は Stop hook（`~/.config/dotagents/hooks/relay-notify.js`）が通知に使う。通知はデスクトップに加え、ntfy でスマホにも届く（`relay-post notify off` / `on` で全ホストまとめて止める・戻す）。ntfy.sh には通知文がそのまま渡るため、hook の定型文以上の情報を通知に載せない。
 
 ### 開始前チェック
 
