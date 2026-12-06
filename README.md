@@ -13,7 +13,7 @@ Self-made Claude Code assets: skills, agents, hooks, a Rust statusline, and keyb
 | `skills/agy/` | agy 専用のスキル |
 | `rules/` | 常時ロードの rules（`~/.claude/rules` から symlink、agy へは .md 単位でリンク）。agy は frontmatter の `trigger` が無い rules を黙って捨てるので、各ファイルに `trigger: always_on` を付ける |
 | `agents/` | サブエージェント定義（自環境防御用の defense 系） |
-| `hooks/` | relay の停止宣言（`RELAY-STATUS: DONE / BLOCKED`）を通知する Stop hook（Claude Code と agy の両対応）と、WSL から Windows のトーストを出す常駐スクリプト。使い方は `relay/README.md` |
+| `hooks/` | relay の停止宣言（`RELAY-STATUS: DONE / BLOCKED`）を通知する Stop hook（Claude Code と agy の両対応）と、WSL から Windows のトーストを出す常駐スクリプト。使い方は `relay/README.md`。agy の SessionStart hook（`agy-memory.js`）は Claude Code と共有するメモリの索引を会話の冒頭へ差し込む |
 | `cli/` | 同期 CLI（`dotagents sync`） |
 | `relay/` | relay の郵便係（Bun）。実装役とレビュアーの往復を Rex のペイン越しに回す。`bun relay/src/main.ts run <task.json>`。設計は my-grateful-dayz の `ideas/relay/rex-relay-design.md` |
 | `claude/statusline/` | Rust 製 statusline（stdin 駆動・低 RSS）。`cargo build --release` で `target/release/statusline` を生成 |
