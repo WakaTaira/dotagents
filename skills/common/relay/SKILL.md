@@ -15,9 +15,29 @@ description: 設計合意済みタスクの実装フェーズを自走させる�
 - **郵便係（`relay-post`）= 実装とレビューの往復**。実装役とレビュアーを Rex の対話ペインで起動し、手紙（ファイル）を運び、往復の判定をすべてコードで行う。LLM は使わない
   - レビュアーは郵便係が「実装役と別ベンダーの最上位」を機械的に選ぶ。統括者は選べないし、選ぼうとしてはならない
   - 指摘の引用の実在照合、テストの実行、受入テスト（保護ファイル）の改変検出、往復回数の上限はコードが担う。実装役の「直した」「通った」という申告は判定に使われない
-- **サブエージェント = 往復の無い単発の仕事**。調査は relay-investigator、判断を含まない機械的作業は relay-mechanic に振る
+- **サブエージェント = 往復の無い単発の仕事**。調査は relay-investigate スキル、判断を含まない機械的作業は relay-mechanic スキルに従わせる。専用のサブエージェントは作らず、素のサブエージェントに依頼文でスキルを指定する（下の対応表）
 
 実装はすべて郵便係に通す。サブエージェントに実装させて統括者がレビューを手配する経路は使わない（経路が 2 系統になり、実装役の言い分がレビューに混ざるため）。
+
+## 道具の対応表
+
+統括者は Claude Code でも Antigravity CLI（agy）でもよい。手順は共通で、使う道具だけが違う。
+
+| やること | Claude Code | Antigravity CLI |
+|---|---|---|
+| 郵便係を起動して待つ | Bash ツールの `run_in_background` で起動し、完了の通知で再開する。ポーリングしない | `run_command` をバックグラウンドで起動し、完了を待つ |
+| 調査を任せる | Agent ツールで Explore を起動する | `invoke_subagent` で `research` を起動する |
+| 機械的作業を任せる | Agent ツールで general-purpose を `model: haiku` で起動する | `invoke_subagent` で `self` を起動する |
+| 台帳 | TaskCreate / TaskUpdate | タスク一覧の artifact |
+| 停止の通知 | Stop hook（dotagents の settings/claude） | Stop hook（`~/.gemini/config/hooks.json`） |
+
+サブエージェントへの依頼文は、必ず次の 1 行で始める。続けて目的・対象・制約・完了条件を書く。
+
+```
+最初に relay-investigate スキル（Claude Code は ~/.claude/skills/relay-investigate/SKILL.md、agy は ~/.gemini/config/skills/relay-investigate/SKILL.md）を読み、その手順と報告の形式に従え。
+```
+
+機械的作業では `relay-investigate` を `relay-mechanic` に置き換える。
 
 ## 実行手順
 
@@ -29,10 +49,10 @@ description: 設計合意済みタスクの実装フェーズを自走させる�
 
 | # | タスク | 依存 | 担当 | 完了条件 |
 |---|---|---|---|---|
-| 1 | （何をするか） | なし | relay-investigator | （機械的に判定できる条件） |
+| 1 | （何をするか） | なし | 調査（relay-investigate） | （機械的に判定できる条件） |
 | 2 | （何をするか） | #1 | 郵便係（実装役: opus） | （同上） |
 
-- **担当**: 実装は「郵便係（実装役: モデル名）」、それ以外は relay-investigator / relay-mechanic
+- **担当**: 実装は「郵便係（実装役: モデル名）」、それ以外は「調査（relay-investigate）」か「機械的作業（relay-mechanic）」
 - **完了条件**: 「テスト X が通る」「ファイル Y に関数 Z が存在する」など、機械的に検証できる形で書く。郵便係のタスクでは、この条件がそのまま task.json の `test` と spec.md の受入条件になる
 - 対象ファイル集合が交わらない実装タスクは別タスクに切り出し、別々の worktree で並列に走らせる。同じファイル群に乗る変更や、順序依存のある変更は 1 タスクに束ねる
 
@@ -68,11 +88,11 @@ description: 設計合意済みタスクの実装フェーズを自走させる�
 relay-post run <task.json>
 ```
 
-- Bash ツールの `run_in_background` で起動し、完了通知を待つ。ポーリングはしない
+- バックグラウンドで起動し、完了を待つ（道具は対応表）。ポーリングはしない
 - 依存の無い実装タスクは、別々の worktree で同時に走らせてよい
 - 郵便係は Rex に `relay·<repo>·<task>` セッションを立て、実装役とレビュアーのタブを開く。終わればセッションごと閉じる。ユーザーは iPhone などの Rex クライアントから覗ける
 - 標準出力の最後の行が結果の JSON（`outcome` は agreed / max_rounds / failed）。終了コードは agreed なら 0
-- 調査・機械的作業のサブエージェントは、従来どおり Agent ツールで並列に起動する
+- 調査・機械的作業のサブエージェントは並列に起動してよい
 
 ### Step 4: 監査する
 
@@ -101,7 +121,7 @@ relay は常に自走で進める（/goal との併用は任意）。ユーザ�
 
 ### 台帳の永続化
 
-Step 1 のタスク分解表を TaskCreate で Task 台帳にも登録する（1 タスク = 1 Task。依存は addBlockedBy）。進行状態の正は Task 台帳とする。郵便係の往復の状態は郵便係自身の台帳（ledger.sqlite）が持つ。
+Step 1 のタスク分解表を台帳（対応表）にも登録する。進行状態の正は台帳とする。郵便係の往復の状態は郵便係自身の台帳（ledger.sqlite）が持つ。
 
 ### 状態宣言
 
@@ -116,7 +136,7 @@ relay を実行している間は、各ターンの最終行に次の 1 行を�
 - **BLOCKED(PERMISSION)**: 権限確認で停止した
 - **BLOCKED(STUCK)**: 同一タスクが 2 回 failed / max_rounds になった
 
-本文中で宣言を引用するときは行頭に置かない（誤通知の原因になる）。DONE / BLOCKED の行は Stop hook（`~/.config/dotagents/hooks/relay-notify.js`）が通知に使う。通知はデスクトップに加え、ntfy でスマホにも届く（`relay-post notify off` / `on` で全ホストまとめて止める・戻す）。ntfy.sh には通知文がそのまま渡るため、hook の定型文以上の情報を通知に載せない。
+本文中で宣言を引用するときは行頭に置かない（誤通知の原因になる）。DONE / BLOCKED の行は Stop hook（dotagents の `hooks/relay-notify.js`。Claude Code と agy の両方に登録してある）が通知に使う。通知はデスクトップに加え、ntfy でスマホにも届く（`relay-post notify off` / `on` で全ホストまとめて止める・戻す）。ntfy.sh には通知文がそのまま渡るため、hook の定型文以上の情報を通知に載せない。
 
 ### 開始前チェック
 
