@@ -84,6 +84,10 @@ function fixedLinks(ctx: Context): LinkSpec[] {
 			dest: join(ctx.home, ".gemini", "AGENTS.md"),
 			target: join(p, "AGENTS.md"),
 		},
+		{
+			dest: join(ctx.home, ".gemini", "config", "hooks.json"),
+			target: join(p, "settings", "agy", "hooks.json"),
+		},
 	];
 }
 
