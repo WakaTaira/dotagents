@@ -93,7 +93,7 @@ function fixedLinks(ctx: Context): LinkSpec[] {
  * （~/.t3/userdata/providers/antigravity/<ハッシュ>/config）も含める。T3 は skills だけをつなぎ、
  * hooks と rules は隔離するため、ここにも張らないと T3 の中の agy で hook とルールが効かない。
  */
-function agyConfigDirs(ctx: Context): string[] {
+export function agyConfigDirs(ctx: Context): string[] {
 	const configs = [join(ctx.home, ".gemini", "config")];
 	const t3Profiles = join(
 		ctx.home,

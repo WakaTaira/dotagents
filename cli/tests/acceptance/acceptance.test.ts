@@ -449,6 +449,65 @@ describe("dotagents 受け入れ条件", () => {
 		TIMEOUT_MS,
 	);
 
+	test(
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: MCP 設定の ${VAR} 記法をテスト名へ写すため
+		"AC-10b Given Bearer ${FAKE_TOKEN} と ${FAKE_MISSING} の http サーバー、T3 の agy 専用フォルダに空の mcp_config.json / When FAKE_TOKEN=t で sync / Then ~/.claude.json の headers は Bearer t（未設定の方は元のまま）、T3 の mcp_config.json にも書かれる",
+		() => {
+			// Given: headers に変数参照を持つ http サーバー 2 件と、T3 Code が置く空の mcp_config.json
+			const t3Config =
+				".t3/userdata/providers/antigravity/fakehash/config/mcp_config.json";
+			const fx = setup({
+				private: basePrivate({
+					"mcp/common.json": {
+						mcpServers: {
+							"fake-http": {
+								type: "http",
+								url: "https://example.invalid/token",
+								// biome-ignore lint/suspicious/noTemplateCurlyInString: MCP 設定の ${VAR} 記法をリテラルで置く必要がある
+								headers: { Authorization: "Bearer ${FAKE_TOKEN}" },
+							},
+							"fake-http-missing": {
+								type: "http",
+								url: "https://example.invalid/missing",
+								// biome-ignore lint/suspicious/noTemplateCurlyInString: MCP 設定の ${VAR} 記法をリテラルで置く必要がある
+								headers: { Authorization: "Bearer ${FAKE_MISSING}" },
+							},
+						},
+					},
+				}),
+				pub: basePub(),
+				home: { [t3Config]: "" },
+			});
+
+			// When: FAKE_TOKEN=t で sync（FAKE_MISSING は未設定）
+			runCli(fx, ["sync"], { os: "linux", env: { FAKE_TOKEN: "t" } });
+
+			// Then: Claude 側は解決できた headers だけ値になり、未設定の方は起動時の展開に任せて元のまま
+			const claude = readJson(join(fx.home, ".claude.json"))
+				.mcpServers as Record<string, Record<string, unknown>>;
+			expect(claude["fake-http"]?.headers).toEqual({
+				Authorization: "Bearer t",
+			});
+			expect(claude["fake-http-missing"]?.headers).toEqual({
+				// biome-ignore lint/suspicious/noTemplateCurlyInString: 未解決のまま残ることを確かめる
+				Authorization: "Bearer ${FAKE_MISSING}",
+			});
+			// Then: T3 の agy 専用フォルダにも ~/.gemini/config と同じ内容が書かれる
+			const t3 = readJson(join(fx.home, t3Config)).mcpServers as Record<
+				string,
+				Record<string, unknown>
+			>;
+			expect(t3["fake-http"]?.headers).toEqual({ Authorization: "Bearer t" });
+			if (process.platform !== "win32") {
+				expect(statSync(join(fx.home, ".claude.json")).mode & 0o777).toBe(
+					0o600,
+				);
+				expect(statSync(join(fx.home, t3Config)).mode & 0o777).toBe(0o600);
+			}
+		},
+		TIMEOUT_MS,
+	);
+
 	/** 受け入れ条件 11〜14 が共有する口調まわりの偽 repo。 */
 	function styleRepo(home: FixtureSpec["home"] = {}): FixtureSpec {
 		return {

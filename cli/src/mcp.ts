@@ -12,6 +12,7 @@ import {
 	sameJsonText,
 	writeJson,
 } from "./fsutil";
+import { agyConfigDirs } from "./links";
 import { FatalError, type Reporter } from "./report";
 
 type Harness = "claude" | "agy";
@@ -81,10 +82,23 @@ function syncClaudeMcp(
 	const target = readJsonObject(path) ?? {};
 	const current = isPlainObject(target.mcpServers) ? target.mcpServers : {};
 	const { next, updated } = diffClaudeServers(current, desired);
-	if (updated.length === 0) return;
-	target.mcpServers = next;
-	writeJson(path, target);
-	for (const name of updated) report.change(`MCP(claude): ${name} を更新`);
+	if (updated.length > 0) {
+		target.mcpServers = next;
+		writeJson(path, target);
+		for (const name of updated) report.change(`MCP(claude): ${name} を更新`);
+	}
+	restrictSecretMode(path, report);
+}
+
+/**
+ * 解決した秘密を含むファイルのモードを 0600 に揃える（Windows では何もしない）。
+ * ~/.claude.json は Claude Code が 0644 で作ることがあるため、同期のたびに確かめる。
+ */
+function restrictSecretMode(path: string, report: Reporter): void {
+	if (process.platform === "win32" || readTextOrNull(path) === null) return;
+	if (hasSecretMode(path)) return;
+	chmodSync(path, SECRET_FILE_MODE);
+	report.change(`MCP: ${path} のモードを 0600 にした`);
 }
 
 /** 取り込むサーバーを選び、env を解決する。ローカル専用の名前は除く。 */
@@ -92,9 +106,36 @@ function prepareClaudeServers(servers: ServerMap, report: Reporter): ServerMap {
 	const prepared: ServerMap = {};
 	for (const [name, raw] of Object.entries(servers)) {
 		if (LOCAL_ONLY_NAME.test(name)) continue;
-		prepared[name] = resolveClaudeEnv(name, raw, report);
+		prepared[name] = resolveClaudeHeaders(
+			name,
+			resolveClaudeEnv(name, raw, report),
+			report,
+		);
 	}
 	return prepared;
+}
+
+/**
+ * headers の変数参照（`${VAR}` と `$VAR`）を同期の時点で解決する。
+ * Claude は起動時の環境変数で展開するが、T3 Code 等から起動されると変数が届かず、
+ * `${VAR}` がそのまま送られて認証に失敗するため、値を書き込んでおく（~/.claude.json は 0600）。
+ * 未設定の変数があれば headers を元のまま残し、起動時の展開に任せる。
+ */
+function resolveClaudeHeaders(
+	name: string,
+	server: JsonObject,
+	report: Reporter,
+): JsonObject {
+	if (!isPlainObject(server.headers)) return server;
+	const missing = new Set<string>();
+	const headers = resolveRefs(server.headers, missing);
+	if (missing.size > 0) {
+		report.warn(
+			`MCP(claude): ${name} の headers は ${[...missing].join(", ")} が未設定のため解決しない`,
+		);
+		return server;
+	}
+	return { ...server, headers };
 }
 
 /**
@@ -142,15 +183,20 @@ function resolveClaudeEnv(
 
 // ---- agy 向け ----
 
-/** ~/.gemini/config/mcp_config.json を生成物として丸ごと書く。 */
+/**
+ * mcp_config.json を生成物として丸ごと書く。~/.gemini/config に加え、T3 Code が agy ごとに作る
+ * 専用の設定フォルダにも書く（T3 は空の mcp_config.json を置くため、書かないと MCP が使えない）。
+ */
 function syncAgyMcp(ctx: Context, servers: ServerMap, report: Reporter): void {
 	const result: ServerMap = {};
 	for (const [name, raw] of Object.entries(servers)) {
 		const server = toAgyServer(name, raw, report);
 		if (server !== null) result[name] = server;
 	}
-	const path = join(ctx.home, ".gemini", "config", "mcp_config.json");
-	writeSecretFile(path, formatJson({ mcpServers: result }), report);
+	const text = formatJson({ mcpServers: result });
+	for (const dir of agyConfigDirs(ctx)) {
+		writeSecretFile(join(dir, "mcp_config.json"), text, report);
+	}
 }
 
 /**
