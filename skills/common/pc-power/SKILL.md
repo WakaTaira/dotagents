@@ -11,92 +11,49 @@ description: >-
 origin: personal
 ---
 
-# pc-power — ホストマシン電源操作スキル
+# pc-power
 
-実行中マシンの電源状態を切り替える。スリープ／休止／ロック／シャットダウン／再起動の 5 動作を、
-自然言語の引数で振り分けて実行する。**Linux native（Arch / NixOS）・Windows native** の 2 環境で動く。
-WSL は対象外とする（WSL interop を無効化した環境では Windows 側の実行ファイルを起動できないため）。
+実行中マシンの電源状態（スリープ・休止・ロック・シャットダウン・再起動）を切り替えるスキルである。**Linux native（Arch / NixOS）** と **Windows native** の 2 環境を対象とし、WSL は対象外とする（WSL interop 無効環境では Windows 側の実行ファイルを起動できないため）。
 
-## 実行前の環境判定
+## 実行手順
 
-コマンドを発射する前に **必ず環境判定**する。確実な見分け方：
+### Step 1: 実行環境を判定する
 
-| 判定方法 | 結果 → 環境 |
-|----------|-------------|
-| `uname` が `Linux` かつ `[ -e /mnt/c/Windows ]` が成功 | **WSL** → **非対応**。何も実行せず「WSL からは電源操作できないため、Windows 側で操作してほしい」と伝えて終える |
-| `uname` が `Linux` かつ `/mnt/c/Windows` が無い | **Linux native**（systemd 前提） |
-| `$env:OS` が `Windows_NT` または `$IsWindows` が `True` | **Windows native (PowerShell)** |
-| `/mnt/c/Windows` が無い & `uname` がエラー | **Windows native** |
+コマンドを実行する前に必ず環境を特定する（迷ったら `uname` を実行して分岐する）。
 
-迷ったら `uname` を実行 → 結果で分岐。
+| 判定条件 | 環境と対応 |
+|---|---|
+| `uname` が `Linux` かつ `[ -e /mnt/c/Windows ]` が真 | **WSL（非対応）**: 何も実行せず「WSL からは電源操作できないため、Windows 側で操作してほしい」と伝えて終了する |
+| `uname` が `Linux` かつ `/mnt/c/Windows` が存在しない | **Linux native**（systemd 前提） |
+| `$env:OS` が `Windows_NT`、`$IsWindows` が `True`、または `uname` がエラー | **Windows native**（PowerShell） |
 
-## ディスパッチ表
+### Step 2: 意図を解釈し、破壊的操作は事前確認する
 
-ユーザの引数（または直前の発話）を **自然言語として解釈** し、下表のどれかに振り分けて
-**環境に応じたコマンド**を実行する。キーワードに完全一致する必要はない。意図が読めれば良い。
+ユーザーの引数または発話を以下の規則で 5 動作のいずれかに振り分ける。
 
-| 意図 | 例（参考） | Linux native | Windows native | 補足 |
-|------|------------|--------------|----------------|------|
-| **sleep** | スリープ／寝かせる／suspend | `systemctl suspend` | `rundll32.exe powrprof.dll,SetSuspendState 0,1,0` | **既定**。引数無しならこれ |
-| **hibernate** | 休止／hibernate | `systemctl hibernate` | `rundll32.exe powrprof.dll,SetSuspendState 1,1,0` | Linux はスワップ設定が前提。失敗したら `systemctl status systemd-hibernate.service` を見る |
-| **lock** | ロック／画面ロック | `loginctl lock-session`（効かなければ `hyprlock &` 等 idle デーモン直叩き） | `rundll32.exe user32.dll,LockWorkStation` | Linux はセッションのロッカー登録に依存 |
-| **shutdown** | シャットダウン／電源切る／落とす | `systemctl poweroff` | `shutdown.exe /s /t 0` | **破壊的**: 即時シャットダウン |
-| **restart** | 再起動／リスタート／reboot | `systemctl reboot` | `shutdown.exe /r /t 0` | **破壊的**: 即時再起動 |
+- **引数なし**: `sleep` を既定とする
+- **引数あり**: 自然言語の意図から Step 3 の表のいずれかに振り分ける（キーワードの完全一致は不要）
+- **曖昧・該当なし**: 推測で実行せず、ユーザーへ確認する
+- **比喩・疑問形・冗談**: 「スリープしたら困るよね？」のような発話には発火させない
 
-Linux native の systemctl 系は polkit がアクティブセッションのユーザーに許可を出すため、通常 sudo 不要。
-（NixOS でも同一コマンドで動く。ディスパッチはこの表のまま変更不要）
+**破壊的操作（`shutdown` / `restart`）の安全確認**:
+進行中の作業を失わせる恐れがあるため、次のいずれかに該当する場合は**実行前に必ず確認を取る**。
+- 直前までファイルを編集・コマンドを実行していた形跡がある
+- 引数が短く曖昧（「切って」のみなど、アプリ終了か電源断か判別しづらい）
+- 他のセッションやバックグラウンド処理が動いている可能性がある
 
-## 解釈ルール
+### Step 3: コマンドを実行する
 
-- **引数なし** → `sleep` を実行
-- **引数あり** → 自然言語として読んで上表のいずれかに振る
-- **曖昧／表に無い意図** → 黙って実行せず確認質問
-- **比喩・疑問形・冗談** → 走らせない（"スリープしたら困るよね？" みたいな反語に発火しないこと）
+| 動作 | 発話例 | Linux native | Windows native | 補足 |
+|---|---|---|---|---|
+| **sleep** | スリープ / 寝かせる / suspend | `systemctl suspend` | `rundll32.exe powrprof.dll,SetSuspendState 0,1,0` | 引数省略時の既定 |
+| **hibernate** | 休止 / hibernate | `systemctl hibernate` | `rundll32.exe powrprof.dll,SetSuspendState 1,1,0` | Linux はスワップ設定が前提（失敗時は `systemctl status systemd-hibernate.service` を確認） |
+| **lock** | ロック / 画面ロック | `loginctl lock-session` | `rundll32.exe user32.dll,LockWorkStation` | Linux で効かない場合は `hyprlock &` 等のロッカーを直接起動する |
+| **shutdown** | シャットダウン / 電源切る / 落とす | `systemctl poweroff` | `shutdown.exe /s /t 0` | **破壊的**: 即時電源断 |
+| **restart** | 再起動 / リスタート / reboot | `systemctl reboot` | `shutdown.exe /r /t 0` | **破壊的**: 即時再起動 |
 
-## 破壊的アクションの追加配慮
-
-`shutdown` と `restart` は進行中の作業を失わせる可能性がある。以下のいずれかが当てはまるなら **実行前にひと声かけて確認** すること：
-- 直前まで何かを編集／実行していた形跡がある
-- 引数が短く曖昧（"切って" だけ等、終了系か電源系か判別しづらい）
-- 他のセッションが動いている可能性が示唆されている
-
-## PowerShell 実行時の注意
-
-Windows native (PowerShell) で `rundll32.exe powrprof.dll,SetSuspendState 0,1,0` を実行する際、
-PowerShell がカンマを配列演算子として解釈する可能性がある。確実に動かすには引数の区切りを意識する：
-
-```powershell
-# 推奨: そのまま叩く（外部 .exe 呼び出しなのでカンマも引数の一部として渡る）
-rundll32.exe powrprof.dll,SetSuspendState 0,1,0
-
-# 万一動かない場合の代替:
-Start-Process rundll32.exe -ArgumentList 'powrprof.dll,SetSuspendState 0,1,0'
-```
-
-WSL の zsh ではクォート不要で素通り。
-
-## 重要: schtasks 経由は使わない（WSL のみの注意点）
-
-過去の試行で、WSL から Scheduled Task 経由のスリープは **動作しなかった**。schtasks が走らせるプロセスは
-Session 0 寄りで対話デスクトップから分離されるため、`SetSuspendState` が黙殺される（exit 0 で返るが実際は何も起きない）。
-
-5 種すべて **admin 不要・直叩きで通る** ので、schtasks は使わない。Windows native では当然この問題は無関係。
-
-## 補足: admin 必須コマンドのテンプレ（このスキル外）
-
-このスキルの 5 動作は admin 不要だが、別件で `powercfg /hibernate off` 等を WSL から UAC 無しで叩きたい場合は
-`/rl HIGHEST` 付きで Scheduled Task を登録して `schtasks /run` で起動する手段がある。詳細は本スキルの管轄外。
-
-## 関連メモ
-
-- **ウェイク方法**: スリープ／休止からは蓋開け／電源ボタン／Wake-on-LAN
-- **長時間離席**: スリープより休止やシャットダウンのほうが省電力
-- **許可リスト** (`~/.claude/settings.json` の `permissions.allow`)：環境ごとに別エントリが必要
-  ```jsonc
-  // Linux native 用
-  "Bash(systemctl suspend)"
-
-  // Windows native 用（PowerShell）
-  "PowerShell(rundll32.exe powrprof.dll,SetSuspendState 0,1,0)"
+- **Linux native**: アクティブセッションでは polkit により許可されるため、通常 `sudo` は不要（NixOS でも同一コマンドで動作する）。
+- **Windows native（PowerShell）**: `rundll32.exe` は外部実行ファイルのためそのまま引数ごと渡せるが、万一カンマが配列演算子として解釈されて動作しない場合は次を使う。
+  ```powershell
+  Start-Process rundll32.exe -ArgumentList 'powrprof.dll,SetSuspendState 0,1,0'
   ```
-- 誤爆防止のため shutdown / restart は許可リストに入れず都度確認とするのが安全
