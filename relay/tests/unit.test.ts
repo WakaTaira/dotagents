@@ -17,8 +17,19 @@ import {
 	findAgyConversation,
 	launchFor,
 } from "../src/agents";
-import { changedOutside } from "../src/git";
+import { changedOutside, git } from "../src/git";
 import { Ledger } from "../src/ledger";
+import {
+	acceptanceLetter,
+	fixLetter,
+	IMPLEMENT_TIMEOUT_MS,
+	implementLetter,
+	REVIEW_TIMEOUT_MS,
+	REWRITE_RED,
+	REWRITE_REVIEW,
+	reviewLetter,
+} from "../src/letters";
+import { batchRound, reviseTask, runTask } from "../src/loop";
 import {
 	candidatesFor,
 	pickFor,
@@ -26,7 +37,9 @@ import {
 	reviewerCandidates,
 	vendorOf,
 } from "../src/models";
+import { taskPaths } from "../src/paths";
 import {
+	parseBlocked,
 	parseReply,
 	parseReview,
 	parseUserFindings,
@@ -34,6 +47,7 @@ import {
 	verifyQuote,
 } from "../src/review";
 import { parseStatusEvent } from "../src/rex";
+import { loadTask } from "../src/task";
 
 const temps: string[] = [];
 function tempDir(): string {
@@ -399,6 +413,9 @@ describe("Ledger の会話 ID と締め", () => {
 		expect(ledger.reviseStart()).toBeNull();
 		ledger.setReviseStart(3);
 		expect(ledger.reviseStart()).toBe(3);
+		expect(ledger.blockedReason()).toBeNull();
+		ledger.setBlockedReason("spec contradicts");
+		expect(ledger.blockedReason()).toBe("spec contradicts");
 		ledger.close();
 	});
 	test("revise_start を保存して読み出す", () => {
@@ -442,5 +459,213 @@ describe("Ledger のユーザーの指摘", () => {
 		]);
 		expect(ledger.blockingCount()).toBe(1);
 		ledger.close();
+	});
+});
+
+describe("letters", () => {
+	const baseCtx = {
+		worktree: "/wt",
+		spec: "/spec.md",
+		test: "bun test",
+		protectedPaths: ["tests/acceptance"],
+		outPath: "/out.md",
+	};
+	const sampleFinding = {
+		id: "F-001",
+		axis: "spec" as const,
+		severity: "major" as const,
+		file: "a.ts",
+		line: 3,
+		quote: "const x = 1;",
+		problem: "wrong value",
+		status: "fixed" as const,
+		reason: "",
+		round: 1,
+	};
+
+	test("4 種の手紙にタイムアウトの分数が入る", () => {
+		const implMin = `${IMPLEMENT_TIMEOUT_MS / 60_000} min`;
+		const reviewMin = `${REVIEW_TIMEOUT_MS / 60_000} min`;
+		expect(implementLetter(baseCtx)).toContain(implMin);
+		expect(
+			fixLetter({
+				...baseCtx,
+				round: 1,
+				maxRounds: 3,
+				findings: [sampleFinding],
+				testsOk: false,
+				testLog: "/test.log",
+			}),
+		).toContain(implMin);
+		expect(
+			reviewLetter({
+				axis: "spec",
+				worktree: "/wt",
+				spec: "/spec.md",
+				diffPath: "/diff.patch",
+				previous: [sampleFinding],
+				outPath: "/out.md",
+			}),
+		).toContain(reviewMin);
+		expect(
+			acceptanceLetter({
+				worktree: "/wt",
+				spec: "/spec.md",
+				dir: "tests/acceptance",
+				test: "bun test",
+				outPath: "/out.md",
+			}),
+		).toContain(implMin);
+	});
+
+	test("fixLetter に round N of M が入り、差し戻しバッチでは起点から数える", () => {
+		const letter = fixLetter({
+			...baseCtx,
+			round: batchRound(4, 3),
+			maxRounds: 3,
+			findings: [],
+			testsOk: true,
+			testLog: "/test.log",
+		});
+		expect(letter).toContain("round 2 of 3");
+		expect(batchRound(2, null)).toBe(2);
+		expect(batchRound(3, 3)).toBe(1);
+	});
+
+	test("手紙の本文に NEVER と strict が含まれない", () => {
+		const bodies = [
+			implementLetter(baseCtx),
+			fixLetter({
+				...baseCtx,
+				round: 1,
+				maxRounds: 3,
+				findings: [sampleFinding],
+				testsOk: false,
+				testLog: "/test.log",
+			}),
+			reviewLetter({
+				axis: "spec",
+				worktree: "/wt",
+				spec: "/spec.md",
+				diffPath: "/diff.patch",
+				previous: [sampleFinding],
+				outPath: "/out.md",
+			}),
+			reviewLetter({
+				axis: "safety",
+				worktree: "/wt",
+				spec: "/spec.md",
+				diffPath: "/diff.patch",
+				previous: [],
+				outPath: "/out.md",
+			}),
+			acceptanceLetter({
+				worktree: "/wt",
+				spec: "/spec.md",
+				dir: "tests/acceptance",
+				test: "bun test",
+				outPath: "/out.md",
+			}),
+			REWRITE_REVIEW,
+			REWRITE_RED,
+		];
+		for (const body of bodies) {
+			expect(body).not.toMatch(/\bnever\b/i);
+			expect(body).not.toMatch(/\bstrict\b/i);
+		}
+	});
+});
+
+describe("parseBlocked", () => {
+	test("BLOCKED: で始まる行から理由を取り出し、無い出力では null を返す", () => {
+		expect(parseBlocked("BLOCKED: spec section 2 contradicts section 4")).toBe(
+			"spec section 2 contradicts section 4",
+		);
+		expect(
+			parseBlocked("F-001: fixed\n  BLOCKED:   pytest is not installed  \r\n"),
+		).toBe("pytest is not installed");
+		expect(parseBlocked("Updated calc.ts and added 2 unit tests.")).toBeNull();
+		expect(
+			parseBlocked("F-001: fixed\nF-002: disputed — out of scope"),
+		).toBeNull();
+		expect(parseBlocked("Handled BLOCKED: prefix in parser")).toBeNull();
+		expect(parseBlocked("BLOCKED:\n- none")).toBeNull();
+	});
+});
+
+describe("blocked タスクの run 再実行", () => {
+	test("blocked が記録されたタスクに run しても Rex を起動せず blocked を返す", async () => {
+		const root = tempDir();
+		const wt = join(root, "repo");
+		const stateHome = join(root, "state");
+		mkdirSync(wt, { recursive: true });
+		git(wt, ["init"]);
+		git(wt, ["config", "user.email", "test@example.com"]);
+		git(wt, ["config", "user.name", "Test"]);
+		git(wt, ["commit", "--allow-empty", "-m", "init"]);
+		const specPath = join(root, "spec.md");
+		const taskPath = join(root, "task.json");
+		writeFileSync(specPath, "# spec\n");
+		writeFileSync(
+			taskPath,
+			JSON.stringify({
+				name: "blk",
+				worktree: wt,
+				spec: specPath,
+				implementer: "opus",
+				test: "true",
+			}),
+		);
+		const prev = process.env.XDG_STATE_HOME;
+		process.env.XDG_STATE_HOME = stateHome;
+		try {
+			const task = loadTask(taskPath);
+			const paths = taskPaths(task.repoKey, task.name);
+			const ledger = Ledger.open(paths.ledger, task.name);
+			ledger.ensureTask("HEAD", task.implementer, {});
+			ledger.markStage(0, "implement");
+			ledger.markStage(1, "review");
+			ledger.setBlockedReason("missing python3");
+			ledger.note("詰まり（r1）: missing python3");
+			ledger.close();
+
+			const result = await runTask(task);
+			expect(result.outcome).toBe("blocked");
+			expect(result.rounds).toBe(1);
+			const md = await Bun.file(result.resultPath).text();
+			expect(md).toContain("- 結果: blocked");
+			expect(md).toContain("- 詰まりの理由: missing python3");
+
+			const cli = Bun.spawnSync(
+				["bun", join(import.meta.dir, "../src/main.ts"), "run", taskPath],
+				{
+					env: { ...process.env, XDG_STATE_HOME: stateHome },
+					stdout: "pipe",
+					stderr: "pipe",
+				},
+			);
+			expect(cli.exitCode).toBe(2);
+			expect(JSON.parse(cli.stdout.toString().trim()).outcome).toBe("blocked");
+
+			// 差し戻しの途中で blocked になったタスクでも「未完了の差し戻し」で塞がれないことを確かめる
+			const again = Ledger.open(paths.ledger, task.name);
+			again.setReviseStart(2);
+			again.markStage(2, "revise-round");
+			again.close();
+			const rev = await reviseTask(task, [
+				{
+					file: "missing.ts",
+					line: 1,
+					severity: "major",
+					quote: "nope",
+					problem: "p",
+				},
+			]);
+			expect(rev.outcome).toBe("failed");
+			expect(rev.rejected).toBe(1);
+		} finally {
+			if (prev === undefined) delete process.env.XDG_STATE_HOME;
+			else process.env.XDG_STATE_HOME = prev;
+		}
 	});
 });

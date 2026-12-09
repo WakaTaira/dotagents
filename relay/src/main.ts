@@ -64,12 +64,18 @@ async function main(argv: string[]): Promise<number> {
 	return command === "help" || command === "--help" ? 0 : 1;
 }
 
-/** 結果の JSON を最終行に出し、終了コードを返す（合意か受入テストのみなら 0）。 */
+/** 結果の JSON を最終行に出し、終了コードを返す（合意・受入テストのみは 0、上限・詰まり・中断は 2）。 */
 function report(result: RunResult): number {
 	console.log(JSON.stringify(result));
-	return result.outcome === "agreed" || result.outcome === "acceptance_only"
-		? 0
-		: 2;
+	switch (result.outcome) {
+		case "agreed":
+		case "acceptance_only":
+			return 0;
+		case "max_rounds":
+		case "blocked":
+		case "failed":
+			return 2;
+	}
 }
 
 process.exitCode = await main(process.argv.slice(2));

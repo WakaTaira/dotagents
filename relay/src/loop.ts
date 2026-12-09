@@ -23,7 +23,9 @@ import { type Finding, Ledger } from "./ledger";
 import {
 	acceptanceLetter,
 	fixLetter,
+	IMPLEMENT_TIMEOUT_MS,
 	implementLetter,
+	REVIEW_TIMEOUT_MS,
 	REWRITE_RED,
 	REWRITE_REVIEW,
 	reviewLetter,
@@ -38,6 +40,7 @@ import {
 import { roundDir, type TaskPaths, taskPaths } from "./paths";
 import {
 	type Axis,
+	parseBlocked,
 	parseReply,
 	parseReview,
 	type RawFinding,
@@ -55,9 +58,9 @@ import {
 } from "./rex";
 import type { Task } from "./task";
 
+export { IMPLEMENT_TIMEOUT_MS, REVIEW_TIMEOUT_MS };
+
 const AXES: readonly Axis[] = ["spec", "safety"];
-const IMPLEMENT_TIMEOUT_MS = 60 * 60_000;
-const REVIEW_TIMEOUT_MS = 30 * 60_000;
 const TEST_TIMEOUT_MS = 30 * 60_000;
 const GUARD_QUOTE = "(protected file was modified)";
 /** 差し戻しのラウンドの段階名。run の "fix"（レビューのあとの修正）と区別する。 */
@@ -69,7 +72,17 @@ const ROUND_END = "end";
 /** 差し戻しのラウンドを合意で終えた印。 */
 const REVISE_AGREED = "revise-agreed";
 
-export type Outcome = "agreed" | "max_rounds" | "failed" | "acceptance_only";
+export type Outcome =
+	| "agreed"
+	| "max_rounds"
+	| "blocked"
+	| "failed"
+	| "acceptance_only";
+
+/** 台帳の通しラウンド番号を、現在のバッチ（通常実行または差し戻し）内の往復番号に直す。 */
+export function batchRound(round: number, reviseStart: number | null): number {
+	return reviseStart === null ? round : round - reviseStart + 1;
+}
 
 export interface RunResult {
 	outcome: Outcome;
@@ -180,15 +193,26 @@ class Run {
 			this.task.implementer,
 			{},
 		).base;
+		if (this.ledger.blockedReason() !== null) {
+			this.rounds = this.recordedRounds();
+			return this.finish("blocked");
+		}
 		return this.guarded(async () => {
 			await this.startSession();
 			await this.acceptanceOnce();
 			this.fixProtectedBaseline();
 			if (this.task.acceptance?.only) return this.finish("acceptance_only");
-			await this.implementOnce();
+			if (await this.implementOnce()) return this.finish("blocked");
 			if (this.ledger.reviseStart() !== null) return await this.reviseLoop();
 			return await this.reviewLoop();
 		});
+	}
+
+	/** 台帳に残っている最後のラウンドから、現在のバッチで進んだ往復数を求める。 */
+	private recordedRounds(): number {
+		const latest = this.ledger.lastRound();
+		if (latest === 0) return 0;
+		return batchRound(latest, this.ledger.reviseStart());
 	}
 
 	/** 差し戻しのバッチの上限のラウンド。maxRounds を増やせば上限も延びる。 */
@@ -196,8 +220,9 @@ class Run {
 		return start + this.task.maxRounds - 1;
 	}
 
-	/** 差し戻しのバッチが、合意か上限で終わる前（中断を含む）か。 */
+	/** 差し戻しのバッチが、合意・上限・詰まりで終わる前（中断を含む）か。 */
 	private reviseUnfinished(): boolean {
+		if (this.ledger.blockedReason() !== null) return false;
 		const start = this.ledger.reviseStart();
 		if (start === null) return false;
 		const latest = this.ledger.lastRound();
@@ -226,6 +251,7 @@ class Run {
 				`差し戻し: 引用が見つからない指摘を捨てた（${this.rejected} 件）`,
 			);
 		if (verified.length === 0) return this.finish("failed");
+		this.ledger.setBlockedReason(null);
 		const start = this.ledger.lastRound() + 1;
 		this.ledger.markStage(start, REVISE_ROUND);
 		this.ledger.setReviseStart(start);
@@ -382,6 +408,7 @@ class Run {
 					dir: acceptance.dir,
 					test: this.task.test,
 					outPath,
+					timeoutMs: IMPLEMENT_TIMEOUT_MS,
 				});
 				await ask(
 					pane,
@@ -440,24 +467,27 @@ class Run {
 		this.protectedPrint = this.ledger.protectedPrint();
 	}
 
-	private async implementOnce(): Promise<void> {
-		if (this.ledger.stageDone(0, "implement")) return;
+	private async implementOnce(): Promise<boolean> {
+		if (this.ledger.stageDone(0, "implement")) return false;
 		const dir = this.ensureRoundDir(0);
 		const inPath = join(dir, "impl-in.md");
+		const outPath = join(dir, "impl-out.md");
 		log("実装を依頼");
-		await ask(
+		const text = await ask(
 			this.requireImplementer(),
 			this.requireWatcher(),
 			inPath,
-			join(dir, "impl-out.md"),
+			outPath,
 			implementLetter({
 				...this.implementContext(),
-				outPath: join(dir, "impl-out.md"),
+				outPath,
+				timeoutMs: IMPLEMENT_TIMEOUT_MS,
 			}),
 			IMPLEMENT_TIMEOUT_MS,
 		);
 		this.rememberConversation(inPath);
 		this.ledger.markStage(0, "implement");
+		return this.checkBlocked(0, text);
 	}
 
 	private async reviewLoop(): Promise<RunResult> {
@@ -468,7 +498,7 @@ class Run {
 				return this.finish("agreed");
 			if (round === this.task.maxRounds) break;
 			if (!this.ledger.stageDone(round, "fix")) {
-				await this.fix(round, tests);
+				if (await this.fix(round, tests)) return this.finish("blocked");
 				this.ledger.markStage(round, "fix");
 			}
 		}
@@ -485,9 +515,10 @@ class Run {
 		const last = this.reviseLast(start);
 		const latest = this.ledger.lastRound();
 		for (let round = start; round <= last; round++) {
-			this.rounds = round - start + 1;
+			this.rounds = batchRound(round, start);
 			if (this.ledger.stageDone(round, ROUND_END) && round < latest) continue;
 			const tests = await this.reviseRound(round);
+			if (tests === "blocked") return this.finish("blocked");
 			if (this.ledger.blockingCount() === 0 && tests.ok) {
 				this.ledger.markStage(round, REVISE_AGREED);
 				return this.finish("agreed");
@@ -496,14 +527,15 @@ class Run {
 		return this.finish("max_rounds");
 	}
 
-	/** 差し戻しの 1 ラウンド。済んだ段階は飛ばす。 */
+	/** 差し戻しの 1 ラウンド。済んだ段階は飛ばす。詰まり申告時は "blocked" を返す。 */
 	private async reviseRound(
 		round: number,
-	): Promise<{ ok: boolean; log: string }> {
+	): Promise<{ ok: boolean; log: string } | "blocked"> {
 		const dir = this.ensureRoundDir(round);
 		this.ledger.markStage(round, REVISE_ROUND);
 		if (!this.ledger.stageDone(round, REVISE_FIX)) {
-			await this.fix(round, this.runTests(dir, "pre-fix-test.log"));
+			if (await this.fix(round, this.runTests(dir, "pre-fix-test.log")))
+				return "blocked";
 			this.ledger.markStage(round, REVISE_FIX);
 		}
 		const tests = await this.reviewAndTest(round);
@@ -628,6 +660,7 @@ class Run {
 				diffPath,
 				previous,
 				outPath,
+				timeoutMs: REVIEW_TIMEOUT_MS,
 			});
 			let text = await ask(
 				pane,
@@ -701,11 +734,11 @@ class Run {
 		return { ok: r.exitCode === 0, log: logPath };
 	}
 
-	/** 実装役に直させ、返事で状態を更新する。保護ファイルの指摘は異議を受け付けない。 */
+	/** 実装役に直させ、返事で状態を更新する。保護ファイルの指摘は異議を受け付けない。詰まり申告時は true を返す。 */
 	private async fix(
 		round: number,
 		tests: { ok: boolean; log: string },
-	): Promise<void> {
+	): Promise<boolean> {
 		const dir = roundDir(this.paths, round);
 		const findings = this.ledger.pending();
 		const outPath = join(dir, "impl-out.md");
@@ -714,7 +747,9 @@ class Run {
 		const body = fixLetter({
 			...this.implementContext(),
 			outPath,
-			round,
+			timeoutMs: IMPLEMENT_TIMEOUT_MS,
+			round: batchRound(round, this.ledger.reviseStart()),
+			maxRounds: this.task.maxRounds,
 			findings,
 			testsOk: tests.ok,
 			testLog: tests.log,
@@ -736,6 +771,17 @@ class Run {
 				this.ledger.setStatus(f.id, "disputed", reply.reason);
 			if (reply.status === "fixed") this.ledger.setStatus(f.id, "fixed");
 		}
+		return this.checkBlocked(round, text);
+	}
+
+	/** 実装役の出力に BLOCKED 行があれば台帳に記録して true を返す。 */
+	private checkBlocked(round: number, text: string): boolean {
+		const reason = parseBlocked(text);
+		if (reason === null) return false;
+		this.ledger.setBlockedReason(reason);
+		this.ledger.note(`詰まり（r${round}）: ${reason}`);
+		log(`r${round}: 実装役が詰まりを申告: ${reason}`);
+		return true;
 	}
 
 	private finish(outcome: Outcome): RunResult {
@@ -812,12 +858,14 @@ function resultMarkdown(
 	diffPath: string,
 ): string {
 	const all = ledger.findings();
+	const blocked = outcome === "blocked" ? ledger.blockedReason() : null;
 	const section = (title: string, items: Finding[]) =>
 		`## ${title}（${items.length}）\n\n${items.map(findingRow).join("\n") || "- なし"}\n`;
 	return [
 		`# relay 結果: ${task.name}`,
 		"",
 		`- 結果: ${outcome}`,
+		...(blocked ? [`- 詰まりの理由: ${blocked}`] : []),
 		`- ラウンド: ${rounds} / ${task.maxRounds}`,
 		`- 実装役: ${task.implementer}`,
 		`- 差分: ${diffPath}`,

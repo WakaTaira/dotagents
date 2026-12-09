@@ -1,8 +1,8 @@
 # dotagents
 
-WakaTaira の Claude Code / Antigravity CLI（agy）資産（公開分）。skills / agents / hooks / statusline / keybindings を単一リポジトリで管理する。
+WakaTaira の Claude Code / Antigravity CLI（agy）資産（公開分）。skills / rules / agents / hooks / relay / statusline / keybindings を単一リポジトリで管理する。
 
-Self-made Claude Code assets: skills, agents, hooks, a Rust statusline, and keybindings.
+Self-made Claude Code and Antigravity CLI assets: skills, rules, agents, hooks, the relay runner, a Rust statusline, and keybindings.
 
 ## 構成
 
@@ -15,7 +15,7 @@ Self-made Claude Code assets: skills, agents, hooks, a Rust statusline, and keyb
 | `agents/` | サブエージェント定義（自環境防御用の defense 系） |
 | `hooks/` | relay の停止宣言（`RELAY-STATUS: DONE / BLOCKED`）を通知する Stop hook（Claude Code と agy の両対応）と、WSL から Windows のトーストを出す常駐スクリプト。使い方は `relay/README.md`。agy の SessionStart hook（`agy-memory.js`）は Claude Code と共有するメモリの索引を会話の冒頭へ差し込む |
 | `cli/` | 同期 CLI（`dotagents sync`） |
-| `relay/` | relay の郵便係（Bun）。実装役とレビュアーの往復を Rex のペイン越しに回す。`bun relay/src/main.ts run <task.json>` |
+| `relay/` | relay の郵便係（TypeScript + Bun）。実装役とレビュアーの往復を Rex の対話ペイン越しに回し、終了判定をコードで行う。使い方は `relay/README.md` |
 | `claude/statusline/` | Rust 製 statusline（stdin 駆動・低 RSS）。`cargo build --release` で `target/release/statusline` を生成 |
 | `claude/keybindings.json` | Claude Code キーバインド設定 |
 

@@ -30,7 +30,7 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
 	name TEXT PRIMARY KEY, base TEXT NOT NULL, implementer TEXT NOT NULL,
 	protected_json TEXT NOT NULL, created_at TEXT NOT NULL,
-	impl_session TEXT, closed_at TEXT, revise_start INTEGER
+	impl_session TEXT, closed_at TEXT, revise_start INTEGER, blocked_reason TEXT
 );
 CREATE TABLE IF NOT EXISTS stages (
 	task TEXT NOT NULL, round INTEGER NOT NULL, stage TEXT NOT NULL, detail TEXT,
@@ -52,6 +52,7 @@ const ADDED_TASK_COLUMNS: Record<string, string> = {
 	impl_session: "TEXT",
 	closed_at: "TEXT",
 	revise_start: "INTEGER",
+	blocked_reason: "TEXT",
 };
 
 /** ブロッキングとして数える重大度。 */
@@ -142,6 +143,17 @@ export class Ledger {
 			.run(round, this.task);
 	}
 
+	/** 実装役が申告した詰まりの理由。詰まっていなければ null。 */
+	blockedReason(): string | null {
+		return this.taskColumn("blocked_reason");
+	}
+
+	setBlockedReason(reason: string | null): void {
+		this.db
+			.query("UPDATE tasks SET blocked_reason = ? WHERE name = ?")
+			.run(reason, this.task);
+	}
+
 	/** 段階を記録した最後のラウンド。何も無ければ 0。 */
 	lastRound(): number {
 		const row = this.db
@@ -151,7 +163,7 @@ export class Ledger {
 	}
 
 	private taskColumn(
-		column: "base" | "impl_session" | "closed_at",
+		column: "base" | "impl_session" | "closed_at" | "blocked_reason",
 	): string | null {
 		const row = this.db
 			.query(`SELECT ${column} AS v FROM tasks WHERE name = ?`)

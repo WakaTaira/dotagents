@@ -166,3 +166,14 @@ export function parseReply(text: string): Map<string, Reply> {
 	}
 	return out;
 }
+
+const BLOCKED_LINE = /^[ \t]*BLOCKED:[ \t]+(.+?)[ \t]*$/;
+
+/** 実装役の出力から「BLOCKED: <理由>」の行を取り出す。無ければ null。 */
+export function parseBlocked(text: string): string | null {
+	for (const line of text.split(/\r?\n/)) {
+		const m = BLOCKED_LINE.exec(line);
+		if (m) return m[1];
+	}
+	return null;
+}
