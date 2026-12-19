@@ -7,7 +7,7 @@ export type Vendor = "claude" | "gemini";
 /** ベンダーごとのモデル一覧。先頭がそのベンダーの最上位で、レビュアーに使う。 */
 export const VENDORS: Record<Vendor, readonly string[]> = {
 	claude: ["fable", "opus", "sonnet", "haiku"],
-	gemini: ["carbon", "neon", "hydrogen"],
+	gemini: ["carbon", "neon", "helium"],
 };
 
 /** 論理名から、各 CLI の `--model` に渡す実際の ID への対応。 */
@@ -18,7 +18,7 @@ const MODEL_IDS: Record<string, string> = {
 	haiku: "claude-haiku-5-5",
 	carbon: "gemini-4-carbon-high",
 	neon: "gemini-4-neon-high",
-	hydrogen: "gemini-4-hydrogen-high",
+	helium: "gemini-helium-high",
 };
 
 /** モデルの所属ベンダーを返す。一覧に無いモデルは推測せずエラーにする。 */

@@ -32,6 +32,7 @@ import {
 import { batchRound, reviseTask, runTask } from "../src/loop";
 import {
 	candidatesFor,
+	modelId,
 	pickFor,
 	pickReviewer,
 	reviewerCandidates,
@@ -66,12 +67,13 @@ describe("models", () => {
 		expect(pickReviewer("neon")).toBe("fable");
 	});
 	test("別ベンダーは上位 2 つまで、尽きたら同じベンダー（実装役自身を除く）へ落ちる", () => {
-		expect(reviewerCandidates("hydrogen")).toEqual([
+		expect(reviewerCandidates("helium")).toEqual([
 			"fable",
 			"opus",
 			"carbon",
 			"neon",
 		]);
+		expect(modelId("helium")).toBe("gemini-helium-high");
 		expect(reviewerCandidates("neon")).toEqual(["fable", "opus", "carbon"]);
 		expect(reviewerCandidates("opus")).toEqual(["carbon", "neon", "fable"]);
 		expect(pickReviewer("opus", new Set(["carbon"]))).toBe("neon");
