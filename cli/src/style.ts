@@ -1,4 +1,4 @@
-// 口調（output style）の選択状態と、agy 向けの生成物 GEMINI.md を扱う。
+// 口調（output style）の選択状態と、agy 向けの生成物 rules/output-style.md を扱う。
 import {
 	existsSync,
 	lstatSync,
@@ -14,6 +14,7 @@ import {
 import { dirname, join } from "node:path";
 import type { Context } from "./context";
 import { readJsonObject, readTextOrNull, writeJson } from "./fsutil";
+import { agyConfigDirs } from "./links";
 import { FatalError, Reporter } from "./report";
 import { claudeSettingsPath } from "./settings";
 
@@ -28,9 +29,10 @@ const NONE = "none";
 /** id が none のときに Claude へ渡す outputStyle。 */
 const CLAUDE_DEFAULT_STYLE = "default";
 
+const AGY_STYLE_FILENAME = "output-style.md";
 const GEMINI_HEADING = "# 応答の声色";
 const GEMINI_NOTE =
-	"以下は応答の声色だけを変更する。作業手順、ツールの使い方、安全要件、コーディング規約、事実性は必ず維持すること。ただし、relay の郵便係が渡す手紙（`*-in.md`）で作業するセッションはユーザーとの会話ではないため、この声色を使わず平叙文で書くこと。";
+	"以下は応答の声色だけを変更する。作業手順、ツールの使い方、安全要件、コーディング規約、事実性は必ず維持すること。ただし、ユーザーとの会話ではない作業（サブエージェントや relay の手紙処理）ではこの声色を使わず平叙文で書くこと。";
 
 // ---- 場所 ----
 
@@ -43,8 +45,16 @@ function legacyActivePath(ctx: Context): string {
 	return join(ctx.home, ".gemini", "agy-output-style.active");
 }
 
-function geminiMdPath(ctx: Context): string {
+/** 旧配置の ~/.gemini/GEMINI.md。移行時に自動生成物だけ掃除する。 */
+function legacyGeminiMdPath(ctx: Context): string {
 	return join(ctx.home, ".gemini", "GEMINI.md");
+}
+
+/** agy の口調ルールの配置先一覧（~/.gemini/config と T3 の各プロファイル）。 */
+function agyStyleRulePaths(ctx: Context): string[] {
+	return agyConfigDirs(ctx).map((dir) =>
+		join(dir, "rules", AGY_STYLE_FILENAME),
+	);
 }
 
 function styleDir(ctx: Context): string {
@@ -152,40 +162,65 @@ function claudeOutputStyle(ctx: Context, id: string): string {
 	return id === NONE ? CLAUDE_DEFAULT_STYLE : styleName(ctx, id);
 }
 
-// ---- GEMINI.md の生成 ----
+// ---- agy 向け口調ルールの生成 ----
 
-/** GEMINI.md の中身。既存 agy-style と同じ形にする。 */
-function geminiMdText(styleText: string): string {
+/** rules/output-style.md の中身。agy のルール仕様に合わせて trigger: always_on を付ける。 */
+function agyStyleRuleText(styleText: string): string {
 	const body = splitFrontmatter(styleText).body;
-	const lines = [GEMINI_HEADING, "", GEMINI_NOTE, "", ...body];
+	const lines = [
+		"---",
+		"trigger: always_on",
+		"---",
+		"",
+		GEMINI_HEADING,
+		"",
+		GEMINI_NOTE,
+		"",
+		...body,
+	];
 	return lines.map((line) => `${line}\n`).join("");
 }
 
-/** 選択中の口調で GEMINI.md を作り直す。agy の対象外・none なら消す。 */
-function renderGeminiMd(
+/** 選択中の口調で agy の口調ルールを作り直す。agy の対象外・none なら消す。旧 GEMINI.md も掃除する。 */
+function renderAgyStyle(
 	ctx: Context,
 	config: StylesConfig,
 	id: string,
 	report: Reporter,
 ): void {
-	const path = geminiMdPath(ctx);
+	cleanupLegacyGeminiMd(ctx, report);
+	const targets = agyStyleRulePaths(ctx);
 	const source = styleFilePath(ctx, id);
 	const forAgy = id !== NONE && config.agy.includes(id);
 	if (forAgy && !existsSync(source)) {
-		report.warn(`${source} が無いため GEMINI.md に口調を付けない`);
+		report.warn(`${source} が無いため agy に口調を付けない`);
 	}
 	if (!forAgy || !existsSync(source)) {
-		removeGeminiMd(path, report);
+		for (const path of targets) removeStyleFile(path, report);
 		return;
 	}
-	writeGeminiMd(path, geminiMdText(readFileSync(source, "utf8")), report);
+	const text = agyStyleRuleText(readFileSync(source, "utf8"));
+	for (const path of targets) writeStyleFile(path, text, report);
 }
 
 /**
- * GEMINI.md を、同じディレクトリの一時ファイルに書いてから rename で置き換える。
+ * 旧配置の ~/.gemini/GEMINI.md が dotagents の生成物であれば消す。
+ * 別用途の手書きファイルを誤って消さないよう、見出しで判定する。
+ */
+function cleanupLegacyGeminiMd(ctx: Context, report: Reporter): void {
+	const legacy = legacyGeminiMdPath(ctx);
+	const stats = lstatOrNull(legacy);
+	if (!stats?.isFile()) return;
+	const head = readTextOrNull(legacy)?.split(/\r?\n/, 1)[0]?.trim();
+	if (head !== GEMINI_HEADING) return;
+	removeStyleFile(legacy, report);
+}
+
+/**
+ * 口調ルールを、同じディレクトリの一時ファイルに書いてから rename で置き換える。
  * 既存がリンクの場合はリンク自体を置き換え、リンク先は上書きしない。
  */
-function writeGeminiMd(path: string, text: string, report: Reporter): void {
+function writeStyleFile(path: string, text: string, report: Reporter): void {
 	const current = lstatOrNull(path);
 	if (current?.isFile() && readFileSync(path, "utf8") === text) return;
 	mkdirSync(dirname(path), { recursive: true });
@@ -200,8 +235,8 @@ function writeGeminiMd(path: string, text: string, report: Reporter): void {
 	report.change(`STYLE: ${path} を更新`);
 }
 
-/** GEMINI.md を消す。リンクならリンク自体を消す（切れたリンクも対象）。 */
-function removeGeminiMd(path: string, report: Reporter): void {
+/** 口調ルールを消す。リンクならリンク自体を消す（切れたリンクも対象）。 */
+function removeStyleFile(path: string, report: Reporter): void {
 	if (lstatOrNull(path) === null) return;
 	unlinkSync(path);
 	report.change(`STYLE: ${path} を削除`);
@@ -224,7 +259,7 @@ export function syncStyle(ctx: Context, report: Reporter): void {
 		);
 		return;
 	}
-	renderGeminiMd(ctx, config, currentStyleId(ctx, config), report);
+	renderAgyStyle(ctx, config, currentStyleId(ctx, config), report);
 }
 
 // ---- サブコマンド ----
@@ -282,7 +317,7 @@ function styleUse(ctx: Context, id: string): number {
 	mkdirSync(dirname(statePath), { recursive: true });
 	writeFileSync(statePath, `${id}\n`);
 	console.log(`STYLE: ${statePath} を ${id} にした`);
-	renderGeminiMd(ctx, config, id, new Reporter());
+	renderAgyStyle(ctx, config, id, new Reporter());
 	setClaudeOutputStyle(ctx, claudeOutputStyle(ctx, id));
 	return 0;
 }

@@ -573,26 +573,49 @@ describe("dotagents 受け入れ条件", () => {
 
 	const stateFile = (fx: Fixture) =>
 		join(fx.home, ".local", "state", "dotagents", "style");
-	const geminiMd = (fx: Fixture) => join(fx.home, ".gemini", "GEMINI.md");
+	const agyStyleRule = (fx: Fixture) =>
+		join(fx.home, ".gemini", "config", "rules", "output-style.md");
+	const legacyGeminiMd = (fx: Fixture) => join(fx.home, ".gemini", "GEMINI.md");
 	const claudeSettings = (fx: Fixture) =>
 		join(fx.home, ".claude", "settings.json");
 
 	test(
-		"AC-11 Given kuro-nee.md（name: クロねえ）と gen.md、styles.json の agy に kuro-nee だけ / When style use kuro-nee / Then GEMINI.md が # 応答の声色 で始まり frontmatter を含まず、outputStyle が クロねえ、状態ファイルが kuro-nee",
+		"AC-11 Given kuro-nee.md（name: クロねえ）と gen.md、styles.json の agy に kuro-nee だけ / When style use kuro-nee / Then rules/output-style.md に trigger: always_on と # 応答の声色 が書かれ、旧 GEMINI.md が掃除され、outputStyle が クロねえ、状態ファイルが kuro-nee",
 		() => {
-			// Given: output-styles に kuro-nee.md（name: クロねえ）と gen.md、styles.json の agy に kuro-nee だけ
-			const fx = setup(styleRepo());
+			// Given: output-styles に kuro-nee.md（name: クロねえ）と gen.md、styles.json の agy に kuro-nee だけ。
+			// 旧配置の ~/.gemini/GEMINI.md と T3 プロファイルも用意しておく。
+			const fx = setup(
+				styleRepo({
+					".gemini/GEMINI.md": "# 応答の声色\n\n旧配置の口調\n",
+					".t3/userdata/providers/antigravity/prof1/config/rules/.keep": "",
+				}),
+			);
 
 			// When: style use kuro-nee
 			runCli(fx, ["style", "use", "kuro-nee"]);
 
-			// Then: ~/.gemini/GEMINI.md が `# 応答の声色` で始まり frontmatter を含まず、
-			//       settings の outputStyle が クロねえ、状態ファイルが kuro-nee
-			const gemini = readFileSync(geminiMd(fx), "utf8");
-			expect(gemini.startsWith("# 応答の声色")).toBe(true);
-			expect(gemini).not.toContain("name: クロねえ");
-			expect(gemini).not.toContain("keep-coding-instructions");
-			expect(gemini.split("\n")).not.toContain("---");
+			// Then: ~/.gemini/config/rules/output-style.md と T3 プロファイル配下に生成され、
+			//       trigger: always_on を持ち元ファイルの frontmatter を含まず、旧 GEMINI.md は消える
+			const t3StyleRule = join(
+				fx.home,
+				".t3",
+				"userdata",
+				"providers",
+				"antigravity",
+				"prof1",
+				"config",
+				"rules",
+				"output-style.md",
+			);
+			for (const path of [agyStyleRule(fx), t3StyleRule]) {
+				const content = readFileSync(path, "utf8");
+				expect(
+					content.startsWith("---\ntrigger: always_on\n---\n\n# 応答の声色"),
+				).toBe(true);
+				expect(content).not.toContain("name: クロねえ");
+				expect(content).not.toContain("keep-coding-instructions");
+			}
+			expect(isAbsent(legacyGeminiMd(fx))).toBe(true);
 			expect(readJson(claudeSettings(fx)).outputStyle).toBe("クロねえ");
 			expect(readFileSync(stateFile(fx), "utf8").trim()).toBe("kuro-nee");
 		},
@@ -600,7 +623,7 @@ describe("dotagents 受け入れ条件", () => {
 	);
 
 	test(
-		"AC-12 Given 上の状態（style use kuro-nee 済み） / When style use gen / Then GEMINI.md が無く、outputStyle が gen.md の name",
+		"AC-12 Given 上の状態（style use kuro-nee 済み） / When style use gen / Then rules/output-style.md が無く、outputStyle が gen.md の name",
 		() => {
 			// Given: 上の状態（AC-11 の偽 repo で style use kuro-nee を済ませた状態）
 			const fx = setup(styleRepo());
@@ -609,8 +632,8 @@ describe("dotagents 受け入れ条件", () => {
 			// When: style use gen
 			runCli(fx, ["style", "use", "gen"]);
 
-			// Then: ~/.gemini/GEMINI.md が無く、settings の outputStyle が gen.md の name
-			expect(isAbsent(geminiMd(fx))).toBe(true);
+			// Then: ~/.gemini/config/rules/output-style.md が無く、settings の outputStyle が gen.md の name
+			expect(isAbsent(agyStyleRule(fx))).toBe(true);
 			expect(readJson(claudeSettings(fx)).outputStyle).toBe("ゲン");
 		},
 		TIMEOUT_MS,
