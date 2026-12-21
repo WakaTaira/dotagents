@@ -14,8 +14,10 @@ import { join } from "node:path";
 import {
 	AgentError,
 	describeFailure,
+	ensureAgyRulesExclude,
 	findAgyConversation,
 	launchFor,
+	RELAY_EXCLUDED_AGY_RULES,
 } from "../src/agents";
 import { changedOutside, git } from "../src/git";
 import { Ledger } from "../src/ledger";
@@ -312,6 +314,24 @@ describe("launchFor の会話の指定", () => {
 		const { argv } = launchFor("opus", "/s");
 		expect(argv).not.toContain("--resume");
 		expect(argv).not.toContain("--session-id");
+	});
+	test("Claude と agy の両方で口調・自動メモリを無効化する", () => {
+		const claude = launchFor("opus", "/s");
+		const settingsIdx = claude.argv.indexOf("--settings");
+		expect(JSON.parse(claude.argv[settingsIdx + 1])).toEqual({
+			outputStyle: "default",
+			autoMemoryEnabled: false,
+		});
+		expect(claude.env).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
+
+		const agy = launchFor("neon", "/s");
+		expect(agy.env).toEqual({ AGY_MEMORY_NO_RUN: "1" });
+	});
+	test("ensureAgyRulesExclude が stateRoot/.agents/rules.json に除外一覧を書く", async () => {
+		const root = tempDir();
+		ensureAgyRulesExclude(root);
+		const json = await Bun.file(join(root, ".agents", "rules.json")).json();
+		expect(json).toEqual({ exclude: [...RELAY_EXCLUDED_AGY_RULES] });
 	});
 });
 

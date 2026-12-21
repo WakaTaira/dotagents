@@ -7,6 +7,7 @@ import {
 	askAgain,
 	type Conversation,
 	describeFailure,
+	ensureAgyRulesExclude,
 	findAgyConversation,
 	launchFor,
 	waitReady,
@@ -159,6 +160,7 @@ async function withRun(
 ): Promise<RunResult> {
 	const paths = taskPaths(task.repoKey, task.name);
 	mkdirSync(paths.taskDir, { recursive: true });
+	ensureAgyRulesExclude(paths.root);
 	const ledger = Ledger.open(paths.ledger, task.name);
 	const run = new Run(task, paths, ledger);
 	try {

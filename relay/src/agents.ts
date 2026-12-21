@@ -1,6 +1,7 @@
 // エージェント（Claude Code / agy）の起動、起動直後の確認画面の処理、手紙の受け渡し。
 import {
 	existsSync,
+	mkdirSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
@@ -25,8 +26,27 @@ export interface Conversation {
 	newId?: string;
 }
 
+/** relay の agy セッションで読み込まないグローバルルール一覧。 */
+export const RELAY_EXCLUDED_AGY_RULES = [
+	"output-style.md",
+	"memory.md",
+] as const;
+
 /**
- * モデルに合わせた起動コマンド。口調は外す。
+ * stateRoot/.agents/rules.json を用意し、relay 起動時に agy が口調とメモリルールを読まないようにする。
+ * agy は --add-dir で渡したフォルダ配下の .agents/rules.json の exclude をグローバルルールへも適用する。
+ */
+export function ensureAgyRulesExclude(stateRoot: string): void {
+	const dir = join(stateRoot, ".agents");
+	const path = join(dir, "rules.json");
+	const content = `${JSON.stringify({ exclude: [...RELAY_EXCLUDED_AGY_RULES] }, null, 2)}\n`;
+	if (existsSync(path) && readFileSync(path, "utf8") === content) return;
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(path, content);
+}
+
+/**
+ * モデルに合わせた起動コマンド。口調と自動メモリは外す。
  * CLAUDE_CODE_DISABLE_TERMINAL_TITLE は付けない（Rex への working / done の通知まで止まり、完了を検出できなくなる）。
  * resume があれば再開の引数を付け、newId は無視する。agy は起動時に ID を指定できないため newId を使わない。
  */
@@ -47,10 +67,10 @@ export function launchFor(
 				"--permission-mode",
 				"auto",
 				"--settings",
-				JSON.stringify({ outputStyle: "default" }),
+				JSON.stringify({ outputStyle: "default", autoMemoryEnabled: false }),
 				...claudeConversationArgs(conversation),
 			],
-			env: {},
+			env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
 		};
 	}
 	return {
@@ -64,7 +84,7 @@ export function launchFor(
 			"auto",
 			...(conversation.resume ? ["--conversation", conversation.resume] : []),
 		],
-		env: {},
+		env: { AGY_MEMORY_NO_RUN: "1" },
 	};
 }
 
