@@ -38,6 +38,7 @@ import {
 	pickFor,
 	pickReviewer,
 	reviewerCandidates,
+	VENDORS,
 	vendorOf,
 } from "../src/models";
 import { taskPaths } from "../src/paths";
@@ -83,6 +84,16 @@ describe("models", () => {
 		expect(() =>
 			pickReviewer("neon", new Set(["fable", "opus", "carbon"])),
 		).toThrow();
+	});
+	test("Claude のモデルは版を固定せずエイリアスのまま CLI に渡す", () => {
+		for (const model of VENDORS.claude) {
+			expect(modelId(model)).toBe(model);
+			expect(launchFor(model, "/s").argv.slice(0, 3)).toEqual([
+				"claude",
+				"--model",
+				model,
+			]);
+		}
 	});
 	test("一覧に無いモデルはエラー", () => {
 		expect(() => vendorOf("gpt-5")).toThrow();

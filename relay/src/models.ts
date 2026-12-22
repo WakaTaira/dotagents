@@ -10,12 +10,16 @@ export const VENDORS: Record<Vendor, readonly string[]> = {
 	gemini: ["carbon", "neon", "helium"],
 };
 
-/** 論理名から、各 CLI の `--model` に渡す実際の ID への対応。 */
+/**
+ * 論理名から、各 CLI の `--model` に渡す値への対応。
+ * - Claude: 版を固定しないエイリアスを渡し、最新版への追従を CLI に任せる
+ * - agy: 版なしのエイリアスを受け付けないため、`agy models` に出る ID を書く（改版時は手で更新する）
+ */
 const MODEL_IDS: Record<string, string> = {
-	fable: "claude-fable-5-2",
-	opus: "claude-opus-5-5",
-	sonnet: "claude-sonnet-5-5",
-	haiku: "claude-haiku-5-5",
+	fable: "fable",
+	opus: "opus",
+	sonnet: "sonnet",
+	haiku: "haiku",
 	carbon: "gemini-4-carbon-high",
 	neon: "gemini-4-neon-high",
 	helium: "gemini-helium-high",
