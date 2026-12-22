@@ -1,7 +1,7 @@
 // git の呼び出しと、レビュアーに渡す差分の生成。
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 /** git を実行して標準出力を返す。allowExit に含まれない終了コードはエラーにする。 */
 export function git(
@@ -19,6 +19,12 @@ export function git(
 		);
 	}
 	return r.stdout.toString();
+}
+
+/** 同じリポジトリの worktree 同士で共有される、git の共通ディレクトリの絶対パス。 */
+export function gitCommonDir(worktree: string): string {
+	const dir = git(worktree, ["rev-parse", "--git-common-dir"]).trim();
+	return resolve(worktree, dir);
 }
 
 /** ref をコミット ID に解決する。 */

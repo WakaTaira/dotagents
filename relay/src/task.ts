@@ -2,7 +2,7 @@
 // レビュアーを指定する欄は意図的に持たない（郵便係が実装役から機械的に選ぶ）。
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
-import { git } from "./git";
+import { gitCommonDir } from "./git";
 import { vendorOf } from "./models";
 
 export interface Task {
@@ -136,9 +136,5 @@ function readMaxRounds(raw: Record<string, unknown>): number {
 
 /** 同じリポジトリの worktree 同士で台帳を共有するため、git の共通ディレクトリの親の名前を使う。 */
 function repoKeyOf(worktree: string): string {
-	const common = resolve(
-		worktree,
-		git(worktree, ["rev-parse", "--git-common-dir"]).trim(),
-	);
-	return basename(dirname(common));
+	return basename(dirname(gitCommonDir(worktree)));
 }

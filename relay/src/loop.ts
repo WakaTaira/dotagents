@@ -13,6 +13,7 @@ import {
 	launchFor,
 	waitReady,
 } from "./agents";
+import { agySandboxGrants } from "./agy-sandbox";
 import {
 	changedOutside,
 	changedPaths,
@@ -54,6 +55,7 @@ import {
 	closePane,
 	findSession,
 	killSession,
+	type Launch,
 	newSession,
 	openPane,
 	type Pane,
@@ -352,6 +354,13 @@ class Run {
 		log(`セッション ${label} を開始`);
 	}
 
+	/** このタスクの worktree で動かすための起動コマンド。 */
+	private launch(model: string, conversation?: Conversation): Launch {
+		const grants =
+			vendorOf(model) === "gemini" ? agySandboxGrants(this.task.worktree) : [];
+		return launchFor(model, this.paths.root, conversation, grants);
+	}
+
 	/** 実装役のペインでセッションを立て、入力を受け付けるまで待つ。 */
 	private async launchImplementer(
 		label: string,
@@ -362,7 +371,7 @@ class Run {
 			label,
 			`impl · ${model}`,
 			this.task.worktree,
-			launchFor(model, this.paths.root, conversation),
+			this.launch(model, conversation),
 		);
 		this.session = this.implementer.session;
 		this.watcher = new StatusWatcher(this.session);
@@ -424,7 +433,7 @@ class Run {
 				this.session,
 				`accept · ${model}`,
 				this.task.worktree,
-				launchFor(model, this.paths.root),
+				this.launch(model),
 			);
 			try {
 				await waitReady(pane);
@@ -679,7 +688,7 @@ class Run {
 			this.session,
 			`review-${axis} r${round} · ${model}`,
 			this.task.worktree,
-			launchFor(model, this.paths.root),
+			this.launch(model),
 		);
 		try {
 			await waitReady(pane);

@@ -1,6 +1,7 @@
-// `dotagents sync [--pull]`: 手順 1〜6 を順に実行し、集計行を出す。
+// `dotagents sync [--pull]`: 手順 1〜7 を順に実行し、集計行を出す。
 import type { Context } from "./context";
 import { pullRepos } from "./git";
+import { syncAgyGrants } from "./grants";
 import { syncLinks } from "./links";
 import { syncMcp } from "./mcp";
 import { FatalError, Reporter } from "./report";
@@ -23,6 +24,7 @@ export function runSync(ctx: Context, args: string[]): number {
 		syncLinks(ctx, report);
 		syncSettings(ctx, report);
 		syncMcp(ctx, report);
+		syncAgyGrants(ctx, report);
 		syncStyle(ctx, report);
 		buildStatusline(ctx, report);
 	} catch (error) {

@@ -11,13 +11,18 @@ export const GUARDED_TOOL = "read_file";
 
 /**
  * agy が auto でも読み取りの確認を出す、ワークスペース直下の名前（1.5.29 の実機で確認）。
- * 下の階層の同名ファイルと .env.example は確認が出ないため、拒否もしない。
+ * 下の階層の同名ファイルと .env.example は確認が出ないため、拒否もしない（.git だけは場所を問わず拒否する）。
  */
 const PROTECTED_NAME =
 	/^(?:\.git|\.vscode|\.npmrc|\.netrc|\.env(?:\.(?!example$).+)?)$/;
 
-/** path が、いずれかのワークスペース直下の保護対象（またはその中）を指すか。 */
+/**
+ * path が、いずれかのワークスペース直下の保護対象か、場所を問わず .git（またはその中）を指すか。
+ * 元リポジトリの .git はサンドボックス内の git のために読み取りを許可しており（agy-sandbox.ts）、
+ * ファイルとして開くことはここで止める。
+ */
 export function isProtectedRead(path: string, workspaces: string[]): boolean {
+	if (path.split(/[\\/]/).includes(".git")) return true;
 	return workspaces.some((root) => {
 		const top = relative(root, resolve(root, path)).split(/[\\/]/)[0];
 		return PROTECTED_NAME.test(top);

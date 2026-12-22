@@ -84,12 +84,14 @@ function writeAgyConfig(stateRoot: string, name: string, value: unknown): void {
 /**
  * モデルに合わせた起動コマンド。口調と自動メモリは外す。
  * CLAUDE_CODE_DISABLE_TERMINAL_TITLE は付けない（Rex への working / done の通知まで止まり、完了を検出できなくなる）。
+ * agyGrants は agy のセッション限定の許可ルールで、--settings で渡すため保存されない。
  * resume があれば再開の引数を付け、newId は無視する。agy は起動時に ID を指定できないため newId を使わない。
  */
 export function launchFor(
 	model: string,
 	stateRoot: string,
 	conversation: Conversation = {},
+	agyGrants: string[] = [],
 ): Launch {
 	const id = modelId(model);
 	if (vendorOf(model) === "claude") {
@@ -118,6 +120,8 @@ export function launchFor(
 			stateRoot,
 			"--mode",
 			"auto",
+			"--settings",
+			JSON.stringify({ permissions: { allow: agyGrants } }),
 			...(conversation.resume ? ["--conversation", conversation.resume] : []),
 		],
 		env: { AGY_MEMORY_NO_RUN: "1", [RELAY_AGENT_ENV]: "1" },

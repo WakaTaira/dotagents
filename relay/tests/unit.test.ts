@@ -3,8 +3,10 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -21,6 +23,7 @@ import {
 	RELAY_EXCLUDED_AGY_RULES,
 } from "../src/agents";
 import { guardDecision, isProtectedRead } from "../src/agy-guard";
+import { agySandboxGrants } from "../src/agy-sandbox";
 import { changedOutside, git } from "../src/git";
 import { Ledger } from "../src/ledger";
 import {
@@ -739,6 +742,37 @@ describe("blocked タスクの run 再実行", () => {
 	});
 });
 
+describe("agy のサンドボックス用の許可", () => {
+	const nix = ["/nix/store", "/run/current-system"]
+		.filter((p) => existsSync(p))
+		.map((p) => `read_file(${p})`);
+
+	test("リンクされた worktree のときだけ元リポジトリの .git を足す", () => {
+		const root = realpathSync(tempDir());
+		const main = join(root, "main");
+		const linked = join(root, "linked");
+		git(root, ["init", "-q", main]);
+		const id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+		git(main, [...id, "commit", "-q", "--allow-empty", "-m", "init"]);
+		git(main, ["worktree", "add", "-q", linked]);
+		expect(agySandboxGrants(main)).toEqual(nix);
+		expect(agySandboxGrants(linked)).toEqual([
+			...nix,
+			`read_file(${join(main, ".git")})`,
+		]);
+	});
+
+	test("許可は --settings で agy にだけ渡す", () => {
+		const grants = ["read_file(/x)"];
+		const agy = launchFor("neon", "/s", {}, grants).argv;
+		expect(JSON.parse(agy[agy.indexOf("--settings") + 1])).toEqual({
+			permissions: { allow: grants },
+		});
+		const claude = launchFor("opus", "/s", {}, grants).argv;
+		expect(claude.join(" ")).not.toContain("read_file(/x)");
+	});
+});
+
 describe("agy の保護パスの自動拒否", () => {
 	const workspaces = ["/state", "/wt"];
 	const call = (path: string, name = "read_file") => ({
@@ -746,7 +780,7 @@ describe("agy の保護パスの自動拒否", () => {
 		workspacePaths: workspaces,
 	});
 
-	test("ワークスペース直下の保護パスとその中だけを対象にする", () => {
+	test("ワークスペース直下の保護パスと、場所を問わない .git だけを対象にする", () => {
 		for (const path of [
 			"/wt/.git",
 			"/wt/.git/config",
@@ -755,6 +789,9 @@ describe("agy の保護パスの自動拒否", () => {
 			"/wt/.vscode/settings.json",
 			"/wt/.npmrc",
 			".git",
+			"/other/.git",
+			"/other/.git/config",
+			"/wt/sub/.git",
 		])
 			expect(isProtectedRead(path, workspaces)).toBe(true);
 		for (const path of [
@@ -764,7 +801,7 @@ describe("agy の保護パスの自動拒否", () => {
 			"/wt/.envrc",
 			"/wt/sub/.env",
 			"/wt/src/a.ts",
-			"/other/.git",
+			"/other/a.git/x",
 		])
 			expect(isProtectedRead(path, workspaces)).toBe(false);
 	});

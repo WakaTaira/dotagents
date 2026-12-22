@@ -48,8 +48,15 @@ bun relay/src/main.ts notify <setup|on|off|status|test>   # スマホ通知（nt
 エージェントが許可画面で止まらないよう、三段で備える。郵便係が代わりに許可することはない。
 
 1. **手紙での指示**: `.git` をファイルとして開かず `git -C <worktree>` を使い、拒否や失敗があればそれ抜きで続けるよう書く
-2. **自動拒否（agy）**: agy は `auto` でも、ワークスペース直下の `.git`・`.env`・`.vscode` などの読み取りに確認を出す。郵便係は `PreToolUse` hook（`src/agy-guard.ts`）を郵便受けの `.agents/hooks.json` に置き、画面を出さずに拒否して代替手段をモデルに返す。hook は郵便係が起動したセッションだけで働き、許可を返すことはない
+2. **自動拒否（agy）**: agy は `auto` でも、ワークスペース直下の `.git`・`.env`・`.vscode` などの読み取りに確認を出す。郵便係は `PreToolUse` hook（`src/agy-guard.ts`）を郵便受けの `.agents/hooks.json` に置き、画面を出さずに拒否して代替手段をモデルに返す。hook は郵便係が起動したセッションだけで働き、許可を返すことはない。`.git` は場所を問わず拒否する
 3. **検知**: 許可・質問・認証の画面が出ると、Claude Code と agy は Rex に `blocked` を通知する。これが 10 秒続いたら制限時間を待たずに打ち切る。レビュアーと受入テスト作成役は次の候補へ落とし（画面は `<task>/fallback-screen-<役>-<モデル>.txt`）、実装役は `failed` にする（画面は `<task>/error-screen.txt`）
+
+### agy のサンドボックス
+
+agy のサンドボックスは、作業フォルダの外を必要最小限しか見せない。そのままでは NixOS で起動できず、リンクされた worktree では git も動かないため、サンドボックスの外での実行に頼ることになる。郵便係は次の読み取りだけを `--settings` で許可する（`src/agy-sandbox.ts`）。許可はそのセッション限りで、書き込みは含まない。
+
+- `/nix/store` と `/run/current-system`: NixOS のときだけ
+- 元リポジトリの `.git`: worktree がリンクされたもののときだけ。サンドボックス内の git のためのもので、ファイルとして開くことは上の自動拒否が止める
 
 ## 実行結果と再開（`outcome` と終了コード）
 
