@@ -43,7 +43,7 @@ ${protectedRule(c.protectedPaths)}
 - Stay inside WORKTREE, and do not commit or push; the relay inspects uncommitted changes inside WORKTREE only.
 
 OUTPUT -> ${c.outPath}:
-What you changed, max 15 lines.
+A short summary of what you changed.
 If you cannot proceed because SPEC is contradictory or the environment is broken (missing dependency, broken test command), write a single line instead:
 BLOCKED: <reason>
 `;
