@@ -84,6 +84,7 @@ FINDINGS (fix each, or dispute it with a concrete reason):
 ${c.findings.map(findingLine).join("\n") || "- (none)"}
 
 RULES:
+- You may run the test command: \`${c.test}\`
 ${protectedRule(c.protectedPaths)}
 ${gitRule(c.worktree)}
 - Follow loaded coding instructions and the existing codebase's conventions (including the language used for comments).

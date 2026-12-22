@@ -538,6 +538,20 @@ describe("letters", () => {
 		round: 1,
 	};
 
+	test("実装と修正の手紙にテストコマンドが入る", () => {
+		const fix = fixLetter({
+			...baseCtx,
+			round: 1,
+			maxRounds: 3,
+			findings: [sampleFinding],
+			testsOk: true,
+			testLog: "/test.log",
+		});
+		for (const body of [implementLetter(baseCtx), fix]) {
+			expect(body).toContain(`run the test command: \`${baseCtx.test}\``);
+		}
+	});
+
 	test("4 種の手紙にタイムアウトの分数が入る", () => {
 		const implMin = `${IMPLEMENT_TIMEOUT_MS / 60_000} min`;
 		const reviewMin = `${REVIEW_TIMEOUT_MS / 60_000} min`;
