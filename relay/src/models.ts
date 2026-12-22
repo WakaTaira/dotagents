@@ -1,10 +1,11 @@
 // モデルの対応表と、実装役からレビュアーを機械的に選ぶ規則。
-// 規則: レビュアーは「実装役と別のベンダーの最上位モデル」。使えないときは同じ別ベンダーの次へ落とし、
-// 別ベンダーが尽きたときに限って同じベンダーへ落とす（台帳と結果に必ず記録する）。
+// 規則: レビュアーは「実装役と別のベンダー」から選ぶ。Gemini 側は週間枠の消費を抑えるため Neon を既定とし、
+// 統括者が重い項目（task.json の heavy）と判断したときだけ Carbon を先頭にする。
+// 使えないときは同じ別ベンダーの次へ落とし、別ベンダーが尽きたときに限って同じベンダーへ落とす（台帳と結果に必ず記録する）。
 
 export type Vendor = "claude" | "gemini";
 
-/** ベンダーごとのモデル一覧。先頭がそのベンダーの最上位で、レビュアーに使う。 */
+/** ベンダーごとのモデル一覧。先頭がそのベンダーの最上位。 */
 export const VENDORS: Record<Vendor, readonly string[]> = {
 	claude: ["fable", "opus", "sonnet", "haiku"],
 	gemini: ["carbon", "neon", "helium"],
@@ -48,18 +49,25 @@ export function modelId(model: string): string {
 	return id;
 }
 
-/** 郵便係が自動で選ぶ役。 */
-export type Role = "review" | "acceptance";
+/** 郵便係が自動で選ぶ役。heavyReview は統括者が重い項目と判断したタスクのレビュー。 */
+export type Role = "review" | "heavyReview" | "acceptance";
 
 /**
  * 役ごとに使うモデルの順。ベンダーごとに 2 つまでで、それより下には落とさない。
- * - review: 何往復もする判定役なので最上位から（Fable / Carbon → Opus / Neon）
+ * - review: 既定のレビュー。Claude 側は最上位から（Fable → Opus）、Gemini 側は週間枠を守るため Neon → Carbon
+ * - heavyReview: 設計書だけでは不安な項目・設計が重い項目のレビュー。両ベンダーとも最上位から（Fable / Carbon → Opus / Neon）
  * - acceptance: 1 回書くだけなので中上位から、最上位は予備（Opus / Neon → Fable / Carbon）
  */
 const CHAINS: Record<Role, Record<Vendor, readonly string[]>> = {
-	review: { claude: ["fable", "opus"], gemini: ["carbon", "neon"] },
+	review: { claude: ["fable", "opus"], gemini: ["neon", "carbon"] },
+	heavyReview: { claude: ["fable", "opus"], gemini: ["carbon", "neon"] },
 	acceptance: { claude: ["opus", "fable"], gemini: ["neon", "carbon"] },
 };
+
+/** タスクの重さから、レビューに使う役を返す。 */
+export function reviewRole(heavy: boolean): Role {
+	return heavy ? "heavyReview" : "review";
+}
 
 /**
  * 役の候補を優先順に返す。
@@ -92,8 +100,11 @@ export function pickFor(
 	return pick;
 }
 
-export function reviewerCandidates(implementer: string): string[] {
-	return candidatesFor("review", implementer);
+export function reviewerCandidates(
+	implementer: string,
+	heavy = false,
+): string[] {
+	return candidatesFor(reviewRole(heavy), implementer);
 }
 
 /** 2 つのモデルが同じベンダーか。 */
@@ -105,6 +116,7 @@ export function sameVendor(a: string, b: string): boolean {
 export function pickReviewer(
 	implementer: string,
 	unavailable: ReadonlySet<string> = new Set(),
+	heavy = false,
 ): string {
-	return pickFor("review", implementer, unavailable);
+	return pickFor(reviewRole(heavy), implementer, unavailable);
 }

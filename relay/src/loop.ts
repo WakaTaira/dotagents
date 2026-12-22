@@ -38,6 +38,7 @@ import {
 	candidatesFor,
 	pickFor,
 	type Role,
+	reviewRole,
 	sameVendor,
 	vendorOf,
 } from "./models";
@@ -627,7 +628,7 @@ class Run {
 		diffPath: string,
 	): Promise<void> {
 		const out = await this.withFallback(
-			"review",
+			reviewRole(this.task.heavy),
 			`${axis} r${round} のレビュー`,
 			(model) => this.reviewWith(model, round, axis, diffPath),
 		);

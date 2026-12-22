@@ -70,22 +70,34 @@ afterEach(() => {
 });
 
 describe("models", () => {
-	test("実装役と別ベンダーの最上位がレビュアーになる", () => {
-		expect(pickReviewer("opus")).toBe("carbon");
-		expect(pickReviewer("haiku")).toBe("carbon");
+	test("Claude の実装には Neon、Gemini の実装には Fable が既定のレビュアーになる", () => {
+		expect(pickReviewer("opus")).toBe("neon");
+		expect(pickReviewer("haiku")).toBe("neon");
 		expect(pickReviewer("neon")).toBe("fable");
+	});
+	test("重い項目では Claude の実装に Carbon が付き、Gemini の実装は変わらない", () => {
+		expect(pickReviewer("opus", new Set(), true)).toBe("carbon");
+		expect(reviewerCandidates("opus", true)).toEqual([
+			"carbon",
+			"neon",
+			"fable",
+		]);
+		expect(pickReviewer("opus", new Set(["carbon"]), true)).toBe("neon");
+		expect(reviewerCandidates("neon", true)).toEqual(
+			reviewerCandidates("neon"),
+		);
 	});
 	test("別ベンダーは上位 2 つまで、尽きたら同じベンダー（実装役自身を除く）へ落ちる", () => {
 		expect(reviewerCandidates("helium")).toEqual([
 			"fable",
 			"opus",
-			"carbon",
 			"neon",
+			"carbon",
 		]);
 		expect(modelId("helium")).toBe("gemini-helium-high");
 		expect(reviewerCandidates("neon")).toEqual(["fable", "opus", "carbon"]);
-		expect(reviewerCandidates("opus")).toEqual(["carbon", "neon", "fable"]);
-		expect(pickReviewer("opus", new Set(["carbon"]))).toBe("neon");
+		expect(reviewerCandidates("opus")).toEqual(["neon", "carbon", "fable"]);
+		expect(pickReviewer("opus", new Set(["neon"]))).toBe("carbon");
 		expect(pickReviewer("neon", new Set(["fable", "opus"]))).toBe("carbon");
 		expect(() =>
 			pickReviewer("neon", new Set(["fable", "opus", "carbon"])),
@@ -658,6 +670,38 @@ describe("parseBlocked", () => {
 		).toBeNull();
 		expect(parseBlocked("Handled BLOCKED: prefix in parser")).toBeNull();
 		expect(parseBlocked("BLOCKED:\n- none")).toBeNull();
+	});
+});
+
+describe("task.json の heavy", () => {
+	/** heavy 以外の欄を埋めた task.json を書き、そのパスを返す。 */
+	function writeTask(extra: Record<string, unknown>): string {
+		const root = tempDir();
+		const wt = join(root, "repo");
+		mkdirSync(wt, { recursive: true });
+		git(wt, ["init", "-q"]);
+		writeFileSync(join(root, "spec.md"), "# spec\n");
+		const taskPath = join(root, "task.json");
+		writeFileSync(
+			taskPath,
+			JSON.stringify({
+				name: "h",
+				worktree: "repo",
+				spec: "spec.md",
+				implementer: "opus",
+				test: "true",
+				...extra,
+			}),
+		);
+		return taskPath;
+	}
+
+	test("省略時は false、true を指定すると重い項目として読む", () => {
+		expect(loadTask(writeTask({})).heavy).toBe(false);
+		expect(loadTask(writeTask({ heavy: true })).heavy).toBe(true);
+	});
+	test("真偽値以外はエラーにする", () => {
+		expect(() => loadTask(writeTask({ heavy: "yes" }))).toThrow("heavy");
 	});
 });
 

@@ -229,11 +229,11 @@ describe("前面での実行", () => {
 	test.concurrent(
 		"レビュアーが許可画面で止まったら、制限時間を待たずに次の候補へ落とす",
 		async () => {
-			const yard = new Yard({ blocked: ["gemini-4-carbon-high"] });
+			const yard = new Yard({ blocked: ["gemini-4-neon-high"] });
 			const r = await yard.cli(["run", yard.task], { [FOREGROUND_ENV]: "1" });
 			expect(r.result?.outcome).toBe("agreed");
 			const md = readFileSync(r.result.resultPath, "utf8");
-			expect(md).toContain("carbon が使えず次へ落とした");
+			expect(md).toContain("neon が使えず次へ落とした");
 			expect(md).toContain("permission: Approve ReadFile");
 			expect(yard.has("run.log")).toBe(true);
 			expect(yard.has("output.json")).toBe(true);

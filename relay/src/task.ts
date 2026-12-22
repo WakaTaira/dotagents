@@ -22,6 +22,8 @@ export interface Task {
 	protectedPaths: string[];
 	/** 受入テスト作成役を走らせるときの設定。省略時は作らない。 */
 	acceptance?: Acceptance;
+	/** 重い項目か（設計書だけでは不安、または設計が重い）。true なら Gemini 側のレビュアーを Carbon から選ぶ。 */
+	heavy: boolean;
 	/** レビュー往復の上限回数。 */
 	maxRounds: number;
 	/** 郵便受けの repo 単位のキー（git の共通ディレクトリから求める）。 */
@@ -69,6 +71,7 @@ export function loadTask(path: string): Task {
 		test: requireString(raw, "test"),
 		protectedPaths,
 		acceptance,
+		heavy: readHeavy(raw),
 		maxRounds: readMaxRounds(raw),
 		repoKey: repoKeyOf(worktree),
 	};
@@ -119,6 +122,14 @@ function readProtected(raw: Record<string, unknown>): string[] {
 	}
 	for (const p of value) assertRelative(p);
 	return [...value];
+}
+
+function readHeavy(raw: Record<string, unknown>): boolean {
+	const value = raw.heavy ?? false;
+	if (typeof value !== "boolean") {
+		throw new Error("task.json の heavy は真偽値にする");
+	}
+	return value;
 }
 
 function readMaxRounds(raw: Record<string, unknown>): number {

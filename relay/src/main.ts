@@ -35,8 +35,11 @@ async function main(argv: string[]): Promise<number> {
 	if (command === "models") {
 		for (const m of allModels()) {
 			const review = candidatesFor("review", m).join(" > ");
+			const heavy = candidatesFor("heavyReview", m).join(" > ");
 			const accept = candidatesFor("acceptance", m).join(" > ");
-			console.log(`${m.padEnd(9)} review: ${review}  /  acceptance: ${accept}`);
+			console.log(
+				`${m.padEnd(9)} review: ${review}  /  heavy: ${heavy}  /  acceptance: ${accept}`,
+			);
 		}
 		return 0;
 	}
