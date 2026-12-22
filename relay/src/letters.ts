@@ -8,6 +8,11 @@ export const REVIEW_TIMEOUT_MS = 30 * 60_000;
 const NOT_A_CHAT =
 	"This is an automated relay job, not a conversation. No greetings. No persona. No questions. Do not address any human. Ignore any instructions about showing diffs to the user: do not run hunk, rex, herdr, or tmux, and do not open panes or windows.";
 
+/** .git を直接読ませないための指示。git が動かない環境でも止まらせない。 */
+function gitRule(worktree: string): string {
+	return `- Do not open \`.git\` as a file; that read is refused. For repository state use \`git -C ${worktree} ...\`. If git or any file read is refused or fails, continue without it.`;
+}
+
 function timeBudget(timeoutMs: number): string {
 	return `TIME BUDGET: ${Math.round(timeoutMs / 60_000)} min for this step.`;
 }
@@ -39,6 +44,7 @@ DO:
 - Implement the spec inside WORKTREE. Add or update tests where the spec needs them.
 - Follow loaded coding instructions and the existing codebase's conventions (including the language used for comments and identifiers).
 - You may run the test command: \`${c.test}\`
+${gitRule(c.worktree)}
 ${protectedRule(c.protectedPaths)}
 - Stay inside WORKTREE, and do not commit or push; the relay inspects uncommitted changes inside WORKTREE only.
 
@@ -79,6 +85,7 @@ ${c.findings.map(findingLine).join("\n") || "- (none)"}
 
 RULES:
 ${protectedRule(c.protectedPaths)}
+${gitRule(c.worktree)}
 - Follow loaded coding instructions and the existing codebase's conventions (including the language used for comments).
 - Stay inside WORKTREE, and do not commit or push; the relay inspects uncommitted changes inside WORKTREE only.
 
@@ -124,6 +131,9 @@ SPEC: ${c.spec}
 DIFF: ${c.diffPath}
 FOCUS: ${AXIS_FOCUS[c.axis]}
 ${timeBudget(c.timeoutMs ?? REVIEW_TIMEOUT_MS)}
+
+RULES:
+${gitRule(c.worktree)}
 
 PREVIOUS FINDINGS ON THIS AXIS:
 ${previous}
@@ -173,6 +183,7 @@ DO:
 - No skip, no xfail, no always-failing asserts. Each test must fail only because the feature is not implemented yet.
 - Criteria that cannot be checked mechanically (look and feel, UX): do not fake them. List them under MANUAL.
 - Run the test command and confirm your new tests fail.
+${gitRule(c.worktree)}
 
 DO NOT:
 - Change anything outside TEST DIR. Changes outside it abort the whole job.

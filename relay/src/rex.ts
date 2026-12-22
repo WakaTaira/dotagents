@@ -115,11 +115,36 @@ export function killSession(session: string): void {
 	rex(["kill", session]);
 }
 
-/** 実行中のプログラムが報告する状態（Claude Code / agy は working / done を出す）。 */
-type StateListener = (state: string) => void;
+/** 実行中のプログラムが報告する状態（Claude Code / agy は working / done / blocked を出す）。 */
+export interface StatusEvent {
+	block: string;
+	state: string;
+	/** 状態の記録の ID。プログラム自身の記録は空文字。 */
+	id: string;
+	/** blocked の種類（permission / question / auth）。 */
+	kind?: string;
+	msg?: string;
+}
 
-/** 待ち合わせの結果。silent は送ってから一度も working が来なかったこと。 */
-export type WaitResult = "done" | "timeout" | "silent";
+type StateListener = (event: StatusEvent) => void;
+
+/**
+ * 待ち合わせの結果。
+ * silent は送ってから一度も working が来なかったこと、blocked は許可・質問・認証の画面で止まったこと。
+ */
+export type WaitResult =
+	| { kind: "done" | "timeout" | "silent" }
+	| { kind: "blocked"; reason: string };
+
+/** 待ち合わせの時間の設定。 */
+export interface WaitLimits {
+	/** 応答全体の制限時間。 */
+	timeoutMs: number;
+	/** この時間内に working が来なければ silent とする。 */
+	startMs?: number;
+	/** blocked がこの時間続いたら止まったとみなす。人が Rex から答えて動き出す場合は待ち続ける。 */
+	blockedMs?: number;
+}
 
 /**
  * セッションのイベントを流し続け、ブロックごとの状態の変化を待ち合わせる。
@@ -129,8 +154,11 @@ export class StatusWatcher {
 	private readonly proc: ReturnType<typeof Bun.spawn>;
 	private readonly listeners = new Map<string, Set<StateListener>>();
 
-	constructor(session: string) {
-		this.proc = Bun.spawn(["rex", "events", "-s", session, "--json"], {
+	constructor(
+		session: string,
+		argv: string[] = ["rex", "events", "-s", session, "--json"],
+	) {
+		this.proc = Bun.spawn(argv, {
 			stdout: "pipe",
 			stderr: "ignore",
 		});
@@ -140,26 +168,36 @@ export class StatusWatcher {
 	/**
 	 * block が working を経て done になるまで待つ。
 	 * working を挟まない done（起動直後の通知など）は送った手紙の完了ではないので無視する。
-	 * startMs 以内に working が来なければ "silent"（状態の通知が届いていない）を返し、黙って待ち続けない。
+	 * startMs 以内に working が来なければ silent（状態の通知が届いていない）を返し、黙って待ち続けない。
+	 * blocked が blockedMs 続いたら、制限時間を待たずに返す。
 	 */
 	waitDone(
 		block: string,
-		timeoutMs: number,
-		startMs = 120_000,
+		{ timeoutMs, startMs = 120_000, blockedMs = 10_000 }: WaitLimits,
 	): Promise<WaitResult> {
 		return new Promise((resolveWait) => {
-			const timer = setTimeout(() => finish("timeout"), timeoutMs);
-			const startTimer = setTimeout(() => finish("silent"), startMs);
+			const timer = setTimeout(() => finish({ kind: "timeout" }), timeoutMs);
+			const startTimer = setTimeout(() => finish({ kind: "silent" }), startMs);
+			const blocked = new Map<string, ReturnType<typeof setTimeout>>();
 			let sawWorking = false;
-			const listener: StateListener = (state) => {
-				if (state === "working") {
+			const listener: StateListener = (event) => {
+				clearTimeout(blocked.get(event.id));
+				if (event.state === "blocked") {
+					const reason = blockedReason(event);
+					blocked.set(
+						event.id,
+						setTimeout(() => finish({ kind: "blocked", reason }), blockedMs),
+					);
+				} else if (event.state === "working") {
 					sawWorking = true;
 					clearTimeout(startTimer);
-				} else if (state === "done" && sawWorking) finish("done");
+				} else if (event.state === "done" && sawWorking)
+					finish({ kind: "done" });
 			};
 			const finish = (result: WaitResult) => {
 				clearTimeout(timer);
 				clearTimeout(startTimer);
+				for (const t of blocked.values()) clearTimeout(t);
 				this.listeners.get(block)?.delete(listener);
 				resolveWait(result);
 			};
@@ -191,24 +229,34 @@ export class StatusWatcher {
 		const event = parseStatusEvent(line);
 		if (!event) return;
 		for (const listener of [...(this.listeners.get(event.block) ?? [])])
-			listener(event.state);
+			listener(event);
 	}
 }
 
+/** 止まった理由を 1 行にする。例: "permission: Approve ReadFile: ..." */
+function blockedReason(event: StatusEvent): string {
+	return [event.kind ?? "unknown", event.msg].filter(Boolean).join(": ");
+}
+
 /** rex events の 1 行から、program_status_changed のブロックと状態を取り出す。 */
-export function parseStatusEvent(
-	line: string,
-): { block: string; state: string } | null {
+export function parseStatusEvent(line: string): StatusEvent | null {
 	try {
 		const data = JSON.parse(line);
 		const inner = data?.payload?.event;
 		if (inner?.type !== "block_event") return null;
 		const p = inner.payload;
 		if (p?.name !== "program_status_changed") return null;
-		const state = p.payload?.record?.state;
+		const record = p.payload?.record;
+		const state = record?.state;
 		if (typeof p.block_id !== "string" || typeof state !== "string")
 			return null;
-		return { block: p.block_id, state };
+		return {
+			block: p.block_id,
+			state,
+			id: typeof p.payload.id === "string" ? p.payload.id : "",
+			...(typeof record.kind === "string" ? { kind: record.kind } : {}),
+			...(typeof record.msg === "string" ? { msg: record.msg } : {}),
+		};
 	} catch {
 		return null;
 	}

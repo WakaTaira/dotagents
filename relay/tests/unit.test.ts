@@ -14,11 +14,13 @@ import { join } from "node:path";
 import {
 	AgentError,
 	describeFailure,
+	ensureAgyGuard,
 	ensureAgyRulesExclude,
 	findAgyConversation,
 	launchFor,
 	RELAY_EXCLUDED_AGY_RULES,
 } from "../src/agents";
+import { guardDecision, isProtectedRead } from "../src/agy-guard";
 import { changedOutside, git } from "../src/git";
 import { Ledger } from "../src/ledger";
 import {
@@ -52,6 +54,7 @@ import {
 } from "../src/review";
 import { parseStatusEvent } from "../src/rex";
 import { loadTask } from "../src/task";
+import { FOREGROUND_ENV } from "../src/unit";
 
 const temps: string[] = [];
 function tempDir(): string {
@@ -245,7 +248,11 @@ describe("parseStatusEvent", () => {
 				},
 			},
 		});
-		expect(parseStatusEvent(line)).toEqual({ block: "block:1", state: "done" });
+		expect(parseStatusEvent(line)).toEqual({
+			block: "block:1",
+			state: "done",
+			id: "",
+		});
 		expect(parseStatusEvent('{"type":"session_event"}')).toBeNull();
 		expect(parseStatusEvent("not json")).toBeNull();
 	});
@@ -336,7 +343,7 @@ describe("launchFor の会話の指定", () => {
 		expect(claude.env).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
 
 		const agy = launchFor("neon", "/s");
-		expect(agy.env).toEqual({ AGY_MEMORY_NO_RUN: "1" });
+		expect(agy.env).toEqual({ AGY_MEMORY_NO_RUN: "1", RELAY_AGENT: "1" });
 	});
 	test("ensureAgyRulesExclude が stateRoot/.agents/rules.json に除外一覧を書く", async () => {
 		const root = tempDir();
@@ -551,6 +558,31 @@ describe("letters", () => {
 		).toContain(implMin);
 	});
 
+	test("4 種の手紙すべてに、.git を直接読まず git -C を使う指示が入る", () => {
+		const bodies = [
+			implementLetter(baseCtx),
+			fixLetter({
+				...baseCtx,
+				round: 1,
+				maxRounds: 3,
+				findings: [],
+				testsOk: true,
+				testLog: "/test.log",
+			}),
+			reviewLetter({
+				...baseCtx,
+				axis: "spec",
+				diffPath: "/diff.patch",
+				previous: [],
+			}),
+			acceptanceLetter({ ...baseCtx, dir: "tests/acceptance" }),
+		];
+		for (const body of bodies) {
+			expect(body).toContain("Do not open `.git` as a file");
+			expect(body).toContain("git -C /wt");
+		}
+	});
+
 	test("fixLetter に round N of M が入り、差し戻しバッチでは起点から数える", () => {
 		const letter = fixLetter({
 			...baseCtx,
@@ -672,7 +704,11 @@ describe("blocked タスクの run 再実行", () => {
 			const cli = Bun.spawnSync(
 				["bun", join(import.meta.dir, "../src/main.ts"), "run", taskPath],
 				{
-					env: { ...process.env, XDG_STATE_HOME: stateHome },
+					env: {
+						...process.env,
+						XDG_STATE_HOME: stateHome,
+						[FOREGROUND_ENV]: "1",
+					},
 					stdout: "pipe",
 					stderr: "pipe",
 				},
@@ -700,5 +736,66 @@ describe("blocked タスクの run 再実行", () => {
 			if (prev === undefined) delete process.env.XDG_STATE_HOME;
 			else process.env.XDG_STATE_HOME = prev;
 		}
+	});
+});
+
+describe("agy の保護パスの自動拒否", () => {
+	const workspaces = ["/state", "/wt"];
+	const call = (path: string, name = "read_file") => ({
+		toolCall: { name, args: { Path: path } },
+		workspacePaths: workspaces,
+	});
+
+	test("ワークスペース直下の保護パスとその中だけを対象にする", () => {
+		for (const path of [
+			"/wt/.git",
+			"/wt/.git/config",
+			"/wt/.env",
+			"/wt/.env.local",
+			"/wt/.vscode/settings.json",
+			"/wt/.npmrc",
+			".git",
+		])
+			expect(isProtectedRead(path, workspaces)).toBe(true);
+		for (const path of [
+			"/wt/.gitignore",
+			"/wt/.github/ci.yml",
+			"/wt/.env.example",
+			"/wt/.envrc",
+			"/wt/sub/.env",
+			"/wt/src/a.ts",
+			"/other/.git",
+		])
+			expect(isProtectedRead(path, workspaces)).toBe(false);
+	});
+
+	test("拒否には代替手段を添え、対象外と壊れた入力は通常の判定に任せる", () => {
+		const denied = guardDecision(call("/wt/.git"));
+		expect(denied?.decision).toBe("deny");
+		expect(denied?.reason).toContain("git -C");
+		expect(guardDecision(call("/wt/a.ts"))).toBeNull();
+		expect(guardDecision(call("/wt/.git", "write_file"))).toBeNull();
+		expect(guardDecision(null)).toBeNull();
+		expect(guardDecision({})).toBeNull();
+	});
+
+	test("書き出した hook は relay の印があるときだけ拒否し、許可は決して返さない", async () => {
+		const root = tempDir();
+		ensureAgyGuard(root);
+		const config = await Bun.file(join(root, ".agents/hooks.json")).json();
+		const group = config["relay-guard"].PreToolUse[0];
+		expect(group.matcher).toBe("read_file");
+		const run = (path: string, mark: string) => {
+			const r = Bun.spawnSync(["sh", "-c", group.hooks[0].command], {
+				stdin: Buffer.from(JSON.stringify(call(path))),
+				env: { ...process.env, RELAY_AGENT: mark },
+			});
+			return { code: r.exitCode, out: r.stdout.toString().trim() };
+		};
+		const denied = run("/wt/.git", "1");
+		expect(denied.code).toBe(0);
+		expect(JSON.parse(denied.out).decision).toBe("deny");
+		expect(run("/wt/a.ts", "1")).toEqual({ code: 1, out: "" });
+		expect(run("/wt/.git", "")).toEqual({ code: 1, out: "" });
 	});
 });

@@ -5,6 +5,7 @@
 ```sh
 bun relay/src/main.ts run <task.json>                     # 往復を回し、結果 JSON を出力する
 bun relay/src/main.ts revise <task.json> <findings.json>  # ユーザーの指摘で差し戻す
+bun relay/src/main.ts stop <task.json>                    # 実行中の本体を止める
 bun relay/src/main.ts close <task.json>                   # タスクを締める
 bun relay/src/main.ts models                              # 実装役ごとのレビュアー・受入テスト作成役の優先順を表示する
 bun relay/src/main.ts notify <setup|on|off|status|test>   # スマホ通知（ntfy）の設定と一括切替
@@ -29,6 +30,26 @@ bun relay/src/main.ts notify <setup|on|off|status|test>   # スマホ通知（nt
 - **受入テストの先行作成**: `"acceptance": { "dir": "tests/acceptance" }` を添えると、実装前に別ベンダーの作成役（Opus / Neon、予備に Fable / Carbon）がテストを書き、保護ファイルに固定する。`"only": true` を添えるとテスト作成時点で止める
 - **手紙の予算提示**: 各手紙にはステップの制限時間（実装・修正・受入テストは 60 分、レビューは 30 分）を載せ、修正の手紙にはバッチ内の現在ラウンドと上限（`round N of M`）を添える
 - **状態と会話の保持**: 郵便受けと台帳（`ledger.sqlite`）は `~/.local/state/relay/<repo>/` に置かれ、人間・統括者向けの結果は `<task>/result.md` に出力される。Rex には `relay·<repo>·<task>` セッションを立てて終了時に閉じる。実装役の会話 ID は台帳に保存し、`run` の再開や `revise` では同じ会話を引き継ぐ（再開不能時は新規会話へ落とし記録に残す）。レビュアーと受入テスト作成役は毎回新規会話で起動する
+
+## 実行の仕組み（systemd ユニット）
+
+`run` と `revise` は、往復を回す本体を systemd のユーザーユニット（`relay-<repo>-<task>-<ハッシュ>.service`）として起動し、呼び出したコマンドは完了を待って結果を返すだけにする。呼び出し側が途中で消えても本体は続く。
+
+- **合流**: 同じタスクの実行中に `run` を呼ぶと、二重に起動せず待ち受けに合流する。実行中の `revise` と `close` は終了コード `1` で拒否する
+- **結果の受け取り**: 待つ側がいない間に終わった結果は、次の `run` が一度だけそのまま返す（往復は進めない）。その次の `run` からは下表のとおりに動く
+- **停止**: 呼び出し側を止めても本体は止まらない。止めるときは `stop` を使う。本体と Rex セッションを止めて `failed` として記録し、次の `run` で続きから再開できる
+- **記録**: 進捗と結果は `<task>/runs/<実行 ID>/` の `run.log` と `output.json` に残る。最新の実行は `<task>/runs/latest` が指す
+- **環境変数**: 本体に引き継ぐのは `PATH`・`LANG`・`LC_ALL`・`TZ`・`XDG_CONFIG_HOME`・`XDG_STATE_HOME` だけで、残りはユーザーマネージャーの環境になる。`test` のコマンドがほかの変数を要するときは、コマンドの中で設定する
+- **systemd が無い環境**: 従来どおり前面で実行する（`RELAY_FOREGROUND=1` で強制できる）。この場合、呼び出し側が消えると本体も止まり、合流と `stop` は使えない
+- **ログアウト**: ログアウト後も動かし続けるには、ユーザーの linger を有効にしておく
+
+## 許可画面への対処
+
+エージェントが許可画面で止まらないよう、三段で備える。郵便係が代わりに許可することはない。
+
+1. **手紙での指示**: `.git` をファイルとして開かず `git -C <worktree>` を使い、拒否や失敗があればそれ抜きで続けるよう書く
+2. **自動拒否（agy）**: agy は `auto` でも、ワークスペース直下の `.git`・`.env`・`.vscode` などの読み取りに確認を出す。郵便係は `PreToolUse` hook（`src/agy-guard.ts`）を郵便受けの `.agents/hooks.json` に置き、画面を出さずに拒否して代替手段をモデルに返す。hook は郵便係が起動したセッションだけで働き、許可を返すことはない
+3. **検知**: 許可・質問・認証の画面が出ると、Claude Code と agy は Rex に `blocked` を通知する。これが 10 秒続いたら制限時間を待たずに打ち切る。レビュアーと受入テスト作成役は次の候補へ落とし（画面は `<task>/fallback-screen-<役>-<モデル>.txt`）、実装役は `failed` にする（画面は `<task>/error-screen.txt`）
 
 ## 実行結果と再開（`outcome` と終了コード）
 

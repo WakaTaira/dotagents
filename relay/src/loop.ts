@@ -7,6 +7,7 @@ import {
 	askAgain,
 	type Conversation,
 	describeFailure,
+	ensureAgyGuard,
 	ensureAgyRulesExclude,
 	findAgyConversation,
 	launchFor,
@@ -31,6 +32,7 @@ import {
 	REWRITE_REVIEW,
 	reviewLetter,
 } from "./letters";
+import { log } from "./log";
 import {
 	candidatesFor,
 	pickFor,
@@ -138,6 +140,21 @@ export function closeTask(task: Task): void {
 	closeLeftSession(sessionLabel(task));
 }
 
+/**
+ * 本体が結果を残さずに終わったタスク（明示的な停止・強制終了）を failed として記録する。
+ * 残った Rex セッションも閉じ、エージェントだけが動き続けないようにする。
+ */
+export function recordAbort(task: Task, reason: string): RunResult {
+	closeLeftSession(sessionLabel(task));
+	const paths = taskPaths(task.repoKey, task.name);
+	const ledger = Ledger.open(paths.ledger, task.name);
+	try {
+		return new Run(task, paths, ledger).abort(reason);
+	} finally {
+		ledger.close();
+	}
+}
+
 /** 残っている Rex セッションを閉じる。Rex が動いていないなどで閉じられなくても、締めは済んでいるので警告に留める。 */
 function closeLeftSession(label: string): void {
 	try {
@@ -161,6 +178,7 @@ async function withRun(
 	const paths = taskPaths(task.repoKey, task.name);
 	mkdirSync(paths.taskDir, { recursive: true });
 	ensureAgyRulesExclude(paths.root);
+	ensureAgyGuard(paths.root);
 	const ledger = Ledger.open(paths.ledger, task.name);
 	const run = new Run(task, paths, ledger);
 	try {
@@ -208,6 +226,14 @@ class Run {
 			if (this.ledger.reviseStart() !== null) return await this.reviseLoop();
 			return await this.reviewLoop();
 		});
+	}
+
+	/** 外から止められた実行を failed として締めくくる。 */
+	abort(reason: string): RunResult {
+		this.base = this.ledger.base() ?? "";
+		this.rounds = this.recordedRounds();
+		this.ledger.note(`中断: ${reason}`);
+		return this.finish("failed");
 	}
 
 	/** 台帳に残っている最後のラウンドから、現在のバッチで進んだ往復数を求める。 */
@@ -622,7 +648,14 @@ class Run {
 				if (!(error instanceof AgentError)) throw error;
 				this.unavailable.add(model);
 				const why = describeFailure(error);
-				this.ledger.note(`${model} が使えず次へ落とした（${purpose}）: ${why}`);
+				const screen = join(
+					this.paths.taskDir,
+					`fallback-screen-${role}-${model}.txt`,
+				);
+				writeFileSync(screen, error.screen);
+				this.ledger.note(
+					`${model} が使えず次へ落とした（${purpose}）: ${why}（画面: ${screen}）`,
+				);
 				log(`${model} を外した: ${why}`);
 				if (
 					candidatesFor(role, this.task.implementer).every((m) =>
@@ -898,8 +931,4 @@ function resultMarkdown(
 				.join("\n") || "- なし"
 		}\n`,
 	].join("\n");
-}
-
-function log(message: string): void {
-	console.error(`[relay ${new Date().toLocaleTimeString("ja-JP")}] ${message}`);
 }

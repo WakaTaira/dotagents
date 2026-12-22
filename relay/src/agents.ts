@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { GUARDED_TOOL, RELAY_AGENT_ENV } from "./agy-guard";
 import { modelId, vendorOf } from "./models";
 import {
 	capture,
@@ -37,9 +38,44 @@ export const RELAY_EXCLUDED_AGY_RULES = [
  * agy は --add-dir で渡したフォルダ配下の .agents/rules.json の exclude をグローバルルールへも適用する。
  */
 export function ensureAgyRulesExclude(stateRoot: string): void {
+	writeAgyConfig(stateRoot, "rules.json", {
+		exclude: [...RELAY_EXCLUDED_AGY_RULES],
+	});
+}
+
+/**
+ * stateRoot/.agents/hooks.json を用意し、relay が起動した agy が保護パスを読もうとしたら画面を出さずに拒否させる。
+ * --add-dir で渡したフォルダの hooks.json はそのセッションだけに効くため、普段使う agy には影響しない。
+ */
+export function ensureAgyGuard(stateRoot: string): void {
+	const script = join(import.meta.dir, "agy-guard.ts");
+	writeAgyConfig(stateRoot, "hooks.json", {
+		"relay-guard": {
+			PreToolUse: [
+				{
+					matcher: GUARDED_TOOL,
+					hooks: [
+						{
+							type: "command",
+							command: `${shellQuote(process.execPath)} ${shellQuote(script)}`,
+							timeout: 10,
+						},
+					],
+				},
+			],
+		},
+	});
+}
+
+function shellQuote(text: string): string {
+	return `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+/** stateRoot/.agents に agy の設定ファイルを書く。中身が同じなら触らない。 */
+function writeAgyConfig(stateRoot: string, name: string, value: unknown): void {
 	const dir = join(stateRoot, ".agents");
-	const path = join(dir, "rules.json");
-	const content = `${JSON.stringify({ exclude: [...RELAY_EXCLUDED_AGY_RULES] }, null, 2)}\n`;
+	const path = join(dir, name);
+	const content = `${JSON.stringify(value, null, 2)}\n`;
 	if (existsSync(path) && readFileSync(path, "utf8") === content) return;
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(path, content);
@@ -84,7 +120,7 @@ export function launchFor(
 			"auto",
 			...(conversation.resume ? ["--conversation", conversation.resume] : []),
 		],
-		env: { AGY_MEMORY_NO_RUN: "1" },
+		env: { AGY_MEMORY_NO_RUN: "1", [RELAY_AGENT_ENV]: "1" },
 	};
 }
 
@@ -203,6 +239,9 @@ export class AgentError extends Error {
 	}
 }
 
+/** 許可・質問・認証の画面で止まった失敗。郵便係は代わりに答えない。 */
+export class BlockedError extends AgentError {}
+
 /** rex send で流す 1 行。長い指示はすべて in.md に書く。 */
 export function letterLine(inPath: string, outPath: string): string {
 	return `Read ${inPath} and do exactly what it says. Write your result to ${outPath}. Then reply only "DONE" and stop.`;
@@ -255,23 +294,29 @@ export async function askAgain(
 	return out;
 }
 
-/** 1 行送って done を待つ。通知が来ない・終わらないときは画面を添えて AgentError。 */
+/** 1 行送って done を待つ。通知が来ない・確認画面で止まった・終わらないときは画面を添えて AgentError。 */
 async function sendAndWait(
 	pane: Pane,
 	watcher: StatusWatcher,
 	line: string,
 	timeoutMs: number,
 ): Promise<void> {
-	const done = watcher.waitDone(pane.block, timeoutMs);
+	const done = watcher.waitDone(pane.block, { timeoutMs });
 	sendLine(pane, line);
 	const result = await done;
-	if (result === "silent") {
+	if (result.kind === "blocked") {
+		throw new BlockedError(
+			`確認画面で止まった（${result.reason}）`,
+			capture(pane),
+		);
+	}
+	if (result.kind === "silent") {
 		throw new AgentError(
 			"送信後に作業開始（working）の通知が来ない",
 			capture(pane),
 		);
 	}
-	if (result === "timeout") {
+	if (result.kind === "timeout") {
 		throw new AgentError(
 			`応答が ${timeoutMs / 60000} 分で終わらない`,
 			capture(pane),
@@ -294,6 +339,7 @@ const QUOTA_HINT =
 
 /** 失敗の理由を、クォータ切れかどうかを添えて 1 行にする。 */
 export function describeFailure(error: AgentError): string {
+	if (error instanceof BlockedError) return error.message;
 	const quota = QUOTA_HINT.test(tail(error.screen, 40));
 	return quota
 		? `クォータ切れ・利用制限の可能性（${error.message}）`
