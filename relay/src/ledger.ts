@@ -69,7 +69,7 @@ export class Ledger {
 		const db = new Database(path, { create: true });
 		// 同じリポジトリの worktree で台帳を共有し、並行して開かれることがあるため待ち合わせる
 		db.exec("PRAGMA busy_timeout = 10000;");
-		db.exec("PRAGMA journal_mode = WAL;");
+		enableWal(db);
 		db.exec(SCHEMA);
 		addMissingColumns(db);
 		return new Ledger(db, task);
@@ -304,6 +304,22 @@ function sameFinding(f: Finding, raw: RawFinding): boolean {
 	return (
 		f.file === raw.file && normalizeQuote(f.quote) === normalizeQuote(raw.quote)
 	);
+}
+
+const WAL_ATTEMPTS = 100;
+
+/** WAL に切り替える。この切り替えは busy_timeout が効かず、同時に開かれると即座に失敗するため、自分で待って試し直す。 */
+function enableWal(db: Database): void {
+	for (let i = 1; ; i++) {
+		try {
+			db.exec("PRAGMA journal_mode = WAL;");
+			return;
+		} catch (error) {
+			if (i >= WAL_ATTEMPTS || !/locked/i.test((error as Error).message))
+				throw error;
+			Bun.sleepSync(50);
+		}
+	}
 }
 
 function addMissingColumns(db: Database): void {
