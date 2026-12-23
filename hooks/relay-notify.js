@@ -13,7 +13,7 @@
 // ntfy.sh には本文がそのまま渡るため、通知文には定型の文言とプロジェクト名以上の情報を載せない。
 // WSL は interop を無効化しているため powershell.exe を起動できない。代わりに Windows 側の受信箱
 // （%LOCALAPPDATA%\relay-notify\inbox）へ通知ファイルを置き、Windows 側で常駐する
-// relay-notify-watcher.ps1 がトーストへ変換する。受信箱が無いホストでは何もしない。
+// relay-notify-watcher.zsh がトーストへ変換する。受信箱が無いホストでは何もしない。
 
 const fs = require("node:fs");
 const os = require("node:os");

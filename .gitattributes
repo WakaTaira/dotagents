@@ -1,0 +1,2 @@
+# zsh は CRLF のスクリプトを解釈できないため、Windows でも LF で取り出す
+*.zsh text eol=lf

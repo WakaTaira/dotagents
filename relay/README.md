@@ -104,7 +104,7 @@ agy のサンドボックスは、作業フォルダの外を必要最小限し�
 
 統括者（Claude Code / agy のメインセッション）が応答の最終行に `RELAY-STATUS: DONE` または `RELAY-STATUS: BLOCKED(...)` を出力すると、Stop hook（`hooks/relay-notify.js`）が通知を送る。
 
-- **デスクトップ**: Windows はトースト、Linux は `notify-send`。WSL は Windows 側の受信箱へ渡し、`hooks/relay-notify-watcher.ps1` がトーストに変換する（初回のみ Windows 側で `hooks/register-relay-notify.ps1` を実行）
+- **デスクトップ**: Windows はトースト、Linux は `notify-send`。WSL は Windows 側の受信箱へ渡し、`hooks/relay-notify-watcher.zsh`（win-zsh で常駐）が見つけて `hooks/relay-notify-toast.ps1` でトーストに変換する（初回のみ Windows 側で `hooks/register-relay-notify.ps1` を実行）
 - **スマホ**: `ntfy` に送る。T3 Code のスレッド上で動いていれば、タップで該当スレッドを開くリンクを添える
 
 ### Stop hook の登録
