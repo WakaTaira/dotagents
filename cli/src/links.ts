@@ -1,4 +1,4 @@
-// ~/.claude と ~/.gemini へのリンクを張り、管理下の切れたリンクを掃除する。
+// Claude・agy・Codex へのリンクを張り、管理下の不要なリンクを掃除する。
 import {
 	existsSync,
 	lstatSync,
@@ -37,7 +37,7 @@ interface ChildLinkDir {
 	collect: () => SourceMap;
 }
 
-type Harness = "claude" | "agy";
+type Harness = "claude" | "agy" | "codex";
 
 const IS_WINDOWS = process.platform === "win32";
 
@@ -45,10 +45,43 @@ const EXCLUDED_MARKDOWN = "PROVENANCE.md";
 
 /** リンクの同期を行う。 */
 export function syncLinks(ctx: Context, report: Reporter): void {
+	syncCodexSkills(ctx, report);
 	for (const spec of planLinks(ctx)) ensureLink(spec, report);
 	const managedRoots = managedLinkRoots(ctx);
 	for (const { dir } of childLinkDirs(ctx)) {
 		pruneDanglingLinks(dir, managedRoots, report);
+	}
+}
+
+/** 旧 dotcodex の配布元が残っていても、同名の管理リンクだけを移行する。 */
+function syncCodexSkills(ctx: Context, report: Reporter): void {
+	const dir = join(ctx.home, ".agents", "skills");
+	const legacy = join(ctx.home, ".codex", "repo");
+	const roots = [
+		join(legacy, ".agents", "skills"),
+		join(legacy, "pub", ".agents", "skills"),
+		...[ctx.root, ctx.pub].flatMap((repo) =>
+			["common", "codex"].map((kind) => join(repo, "skills", kind)),
+		),
+	];
+	const skills = collectSkills(ctx, "codex");
+	for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+		const dest = join(dir, name);
+		if (!lstatOrNull(dest)?.isSymbolicLink()) continue;
+		const key = IS_WINDOWS ? name.toLowerCase() : name;
+		const target = comparablePath(linkTarget(dest));
+		if (!roots.some((root) => comparablePath(join(root, name)) === target)) {
+			if (skills.delete(key))
+				report.warn(`${dest} は管理外のリンクのため触らない`);
+			continue;
+		}
+		if (!skills.has(key)) {
+			removeLink(dest);
+			report.change(`PRUNE: ${dest}`);
+		}
+	}
+	for (const { name, target } of skills.values()) {
+		ensureLink({ dest: join(dir, name), target }, report);
 	}
 }
 
@@ -156,6 +189,7 @@ function collectSkills(ctx: Context, harness: Harness): SourceMap {
 		for (const kind of ["common", harness]) {
 			const dir = join(repo, "skills", kind);
 			for (const name of listChildren(dir, (s) => s.isDirectory())) {
+				if (!existsSync(join(dir, name, "SKILL.md"))) continue;
 				addSource(found, name, join(dir, name));
 			}
 		}

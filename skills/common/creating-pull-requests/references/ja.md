@@ -1,8 +1,3 @@
----
-name: creating-pull-requests-ja
-description: 日本語でPull Request（PR）の本文・タイトルを書く前に必ずこのスキルを使用する。PRを作成・更新すると決めた時点でトリガーする（シェルコマンド実行時ではない）。対象：日本語コミュニティのOSS（misskey・VOICEVOX・sakura-editor等の日本語運用リポジトリ）や日本企業の社内リポジトリへのPR作成、「PR作って」「プルリク書いて」「PRの説明文を書いて」「PR文を推敲して」等の依頼、既存PRの説明更新。英語圏リポジトリ向けにはcreating-pull-requests-enを使用する。
----
-
 # Pull Request の作成・更新（日本語）
 
 PR 説明文はレビュアーのための読み方ガイドであり、変更の恒久的な記録である。diff を開く前の最初のひと画面で「何が・なぜ変わり・どこから読めばよいか」が伝わる状態を目指す。
@@ -124,4 +119,4 @@ PR 説明文はレビュアーのための読み方ガイドであり、変更�
 
 ## 参考実例
 
-マージ済み PR の実例と文体分析は [references/examples.md](./references/examples.md) を参照。文体やテンプレートの埋め方に迷ったら読むこと。
+マージ済み PR の実例と文体分析は [references/examples.md](./examples.md) を参照。文体やテンプレートの埋め方に迷ったら読むこと。

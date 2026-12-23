@@ -1,8 +1,3 @@
----
-name: creating-pull-requests-en
-description: Use when a pull request aimed at an English-speaking audience is about to be created or updated — an international OSS repository, an English-operated company repo, or any repo whose review culture runs in English. Trigger at the moment the decision to open or revise a PR is made, well before running any gh command. This covers user requests like "write a PR", "open a PR", "update the PR description", "rewrite the PR", pushing a branch that needs a PR, splitting work into its own PR, or syncing a stale PR body with the current branch state. If the target repository's community works in Japanese, use creating-pull-requests-ja instead.
----
-
 # Creating & updating pull requests (English)
 
 A PR description is a reading guide for the reviewer and the permanent record of the change. Target: within the first screenful — before the diff is opened — the reviewer knows what changed, why, and which file to read first.
