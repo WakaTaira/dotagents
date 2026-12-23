@@ -25,7 +25,7 @@ Shared Claude Code, Codex and Antigravity CLI assets: skills, rules, agents, hoo
 
 ## 導入
 
-同期は `cli/` の `dotagents sync` が行い、Claude・agy の設定と Codex の `~/.agents/skills/` にリンクを張る。Codex の `~/.codex/AGENTS.md` は共通指示と選択中の口調から生成する。
+同期は `cli/` の `dotagents sync` が行い、Claude・agy の設定と Codex の `~/.agents/skills/` にリンクを張る。Codex の `~/.codex/AGENTS.md` は共通指示と選択中の口調から生成する。`codex/agents/*.toml` は `~/.codex/agents/` に配る。
 非公開資産と統合した親リポジトリ（dotagents-private）の submodule として `~/.config/dotagents/pub` に置くのが正位置。
 
 `skills/` の分け方は次のとおり。

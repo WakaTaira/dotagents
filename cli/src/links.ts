@@ -45,7 +45,7 @@ const EXCLUDED_MARKDOWN = "PROVENANCE.md";
 
 /** リンクの同期を行う。 */
 export function syncLinks(ctx: Context, report: Reporter): void {
-	syncCodexSkills(ctx, report);
+	syncCodexLinks(ctx, report);
 	for (const spec of planLinks(ctx)) ensureLink(spec, report);
 	const managedRoots = managedLinkRoots(ctx);
 	for (const { dir } of childLinkDirs(ctx)) {
@@ -54,8 +54,7 @@ export function syncLinks(ctx: Context, report: Reporter): void {
 }
 
 /** 旧 dotcodex の配布元が残っていても、同名の管理リンクだけを移行する。 */
-function syncCodexSkills(ctx: Context, report: Reporter): void {
-	const dir = join(ctx.home, ".agents", "skills");
+function syncCodexLinks(ctx: Context, report: Reporter): void {
 	const legacy = join(ctx.home, ".codex", "repo");
 	const roots = [
 		join(legacy, ".agents", "skills"),
@@ -64,23 +63,51 @@ function syncCodexSkills(ctx: Context, report: Reporter): void {
 			["common", "codex"].map((kind) => join(repo, "skills", kind)),
 		),
 	];
-	const skills = collectSkills(ctx, "codex");
+	syncManagedLinks(
+		join(ctx.home, ".agents", "skills"),
+		roots,
+		collectSkills(ctx, "codex"),
+		report,
+	);
+	const agents: SourceMap = new Map();
+	const dir = join(ctx.root, "codex", "agents");
+	for (const name of listChildren(dir, (s) => s.isFile())) {
+		if (name.endsWith(".toml")) addSource(agents, name, join(dir, name));
+	}
+	syncManagedLinks(
+		join(ctx.home, ".codex", "agents"),
+		[
+			dir,
+			join(legacy, ".codex", "agents"),
+			join(legacy, "pub", ".codex", "agents"),
+		],
+		agents,
+		report,
+	);
+}
+
+function syncManagedLinks(
+	dir: string,
+	roots: string[],
+	sources: SourceMap,
+	report: Reporter,
+): void {
 	for (const name of existsSync(dir) ? readdirSync(dir) : []) {
 		const dest = join(dir, name);
 		if (!lstatOrNull(dest)?.isSymbolicLink()) continue;
 		const key = IS_WINDOWS ? name.toLowerCase() : name;
 		const target = comparablePath(linkTarget(dest));
 		if (!roots.some((root) => comparablePath(join(root, name)) === target)) {
-			if (skills.delete(key))
+			if (sources.delete(key))
 				report.warn(`${dest} は管理外のリンクのため触らない`);
 			continue;
 		}
-		if (!skills.has(key)) {
+		if (!sources.has(key)) {
 			removeLink(dest);
 			report.change(`PRUNE: ${dest}`);
 		}
 	}
-	for (const { name, target } of skills.values()) {
+	for (const { name, target } of sources.values()) {
 		ensureLink({ dest: join(dir, name), target }, report);
 	}
 }

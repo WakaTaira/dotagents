@@ -87,3 +87,31 @@ test("Codex の実体と管理外のリンクは同名でも触らない", () =>
 	expect(readlinkSync(join(dir, "outside"))).toBe(join(fx.home, "missing"));
 	expect(readFileSync(join(dir, "existing/data"), "utf8")).toBe("keep");
 });
+
+test("Codex の専用役は旧リンクを移し、管理外の定義を保護する", () => {
+	const fx = createFixture({
+		private: basePrivate({
+			"codex/agents/review.toml": "review",
+			"codex/agents/local.toml": "local",
+			"codex/agents/external.toml": "external",
+		}),
+		pub: basePub(),
+		home: {
+			".codex/agents/local.toml": "keep",
+			".codex/repo/.codex/agents/review.toml": "old",
+		},
+	});
+	fixtures.push(fx);
+	const dir = join(fx.home, ".codex/agents");
+	symlinkSync("../repo/.codex/agents/review.toml", join(dir, "review.toml"));
+	symlinkSync("../repo/pub/.codex/agents/relay.toml", join(dir, "relay.toml"));
+	symlinkSync("../other.toml", join(dir, "external.toml"));
+	expect(runCli(fx, ["sync"]).exitCode).toBe(0);
+	expect(resolvedTarget(join(dir, "review.toml"))).toBe(
+		join(fx.privateRoot, "codex/agents/review.toml"),
+	);
+	expect(isAbsent(join(dir, "relay.toml"))).toBe(true);
+	expect(readFileSync(join(dir, "local.toml"), "utf8")).toBe("keep");
+	expect(readlinkSync(join(dir, "external.toml"))).toBe("../other.toml");
+	expect(parseSummary(runCli(fx, ["sync"]).output)?.changes).toBe(0);
+});
