@@ -39,7 +39,6 @@ import {
 	pickFor,
 	type Role,
 	reviewRole,
-	sameVendor,
 	vendorOf,
 } from "./models";
 import { roundDir, type TaskPaths, taskPaths } from "./paths";
@@ -638,7 +637,6 @@ class Run {
 	/**
 	 * レビュアー・受入テスト作成役の仕事を、候補の順に試す。
 	 * 失敗したモデルはこの実行の間は外し（クォータ切れはまず戻らないため）、次の候補へ落とす。
-	 * 実装役と同じベンダーに落ちたときは、結果に必ず残す。
 	 */
 	private async withFallback<T>(
 		role: Role,
@@ -647,11 +645,6 @@ class Run {
 	): Promise<T> {
 		for (;;) {
 			const model = pickFor(role, this.task.implementer, this.unavailable);
-			if (sameVendor(model, this.task.implementer)) {
-				this.ledger.note(
-					`⚠ 別ベンダーが尽きたため、${purpose}を実装役（${this.task.implementer}）と同じベンダーの ${model} に任せた`,
-				);
-			}
 			try {
 				return await work(model);
 			} catch (error) {

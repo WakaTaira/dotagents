@@ -4,6 +4,10 @@ WakaTaira の Claude Code / Antigravity CLI（agy）資産（公開分）。skil
 
 Self-made Claude Code and Antigravity CLI assets: skills, rules, agents, hooks, the relay runner, a Rust statusline, and keybindings.
 
+## 受入テストから進める開発
+
+`/gauntlet` を明示すると、受入条件の合意、実装前のテスト、別ベンダーによるテストと実装のレビューを一つの流れで扱う。委譲方法は任意で、`relay-post` は台帳や再開が必要な場合に使える。
+
 ## 構成
 
 | パス | 内容 |

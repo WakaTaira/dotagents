@@ -1,7 +1,7 @@
 // モデルの対応表と、実装役からレビュアーを機械的に選ぶ規則。
 // 規則: レビュアーは「実装役と別のベンダー」から選ぶ。Gemini 側は週間枠の消費を抑えるため Neon を既定とし、
 // 統括者が重い項目（task.json の heavy）と判断したときだけ Carbon を先頭にする。
-// 使えないときは同じ別ベンダーの次へ落とし、別ベンダーが尽きたときに限って同じベンダーへ落とす（台帳と結果に必ず記録する）。
+// 別ベンダーの候補を使い切ったら停止する。
 
 export type Vendor = "claude" | "gemini";
 
@@ -69,19 +69,13 @@ export function reviewRole(heavy: boolean): Role {
 	return heavy ? "heavyReview" : "review";
 }
 
-/**
- * 役の候補を優先順に返す。
- * 1. 別ベンダーの 2 つ（例: Fable がクォータ切れなら Opus）
- * 2. 別ベンダーが尽きたときだけ、同じベンダーの 2 つから実装役自身を除いたもの（例: Neon の実装を Carbon が見る）
- */
+/** 実装役とは別のベンダーに限り、役ごとの優先順で候補を返す。 */
 export function candidatesFor(role: Role, implementer: string): string[] {
 	const own = vendorOf(implementer);
 	const others = (Object.keys(VENDORS) as Vendor[]).filter((v) => v !== own);
 	if (others.length === 0) throw new Error(`別ベンダーが無い: ${implementer}`);
 	const chain = CHAINS[role];
-	const cross = others.flatMap((v) => [...chain[v]]);
-	const same = chain[own].filter((m) => m !== implementer);
-	return [...cross, ...same];
+	return others.flatMap((v) => [...chain[v]]);
 }
 
 /** 使えないモデルを除いた中で、役の最優先を選ぶ。 */
@@ -105,11 +99,6 @@ export function reviewerCandidates(
 	heavy = false,
 ): string[] {
 	return candidatesFor(reviewRole(heavy), implementer);
-}
-
-/** 2 つのモデルが同じベンダーか。 */
-export function sameVendor(a: string, b: string): boolean {
-	return vendorOf(a) === vendorOf(b);
 }
 
 /** 使えないモデルを除いた中で、最優先のレビュアーを選ぶ。 */

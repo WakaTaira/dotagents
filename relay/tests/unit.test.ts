@@ -77,31 +77,24 @@ describe("models", () => {
 	});
 	test("重い項目では Claude の実装に Carbon が付き、Gemini の実装は変わらない", () => {
 		expect(pickReviewer("opus", new Set(), true)).toBe("carbon");
-		expect(reviewerCandidates("opus", true)).toEqual([
-			"carbon",
-			"neon",
-			"fable",
-		]);
+		expect(reviewerCandidates("opus", true)).toEqual(["carbon", "neon"]);
 		expect(pickReviewer("opus", new Set(["carbon"]), true)).toBe("neon");
 		expect(reviewerCandidates("neon", true)).toEqual(
 			reviewerCandidates("neon"),
 		);
 	});
-	test("別ベンダーは上位 2 つまで、尽きたら同じベンダー（実装役自身を除く）へ落ちる", () => {
-		expect(reviewerCandidates("helium")).toEqual([
-			"fable",
-			"opus",
-			"neon",
-			"carbon",
-		]);
+	test("別ベンダーの候補が尽きたら全役で停止する", () => {
+		expect(reviewerCandidates("helium")).toEqual(["fable", "opus"]);
 		expect(modelId("helium")).toBe("gemini-helium-high");
-		expect(reviewerCandidates("neon")).toEqual(["fable", "opus", "carbon"]);
-		expect(reviewerCandidates("opus")).toEqual(["neon", "carbon", "fable"]);
+		expect(reviewerCandidates("neon")).toEqual(["fable", "opus"]);
+		expect(reviewerCandidates("opus")).toEqual(["neon", "carbon"]);
 		expect(pickReviewer("opus", new Set(["neon"]))).toBe("carbon");
-		expect(pickReviewer("neon", new Set(["fable", "opus"]))).toBe("carbon");
-		expect(() =>
-			pickReviewer("neon", new Set(["fable", "opus", "carbon"])),
-		).toThrow();
+		for (const role of ["review", "heavyReview", "acceptance"] as const) {
+			expect(() => pickFor(role, "neon", new Set(["fable", "opus"]))).toThrow();
+			expect(() =>
+				pickFor(role, "opus", new Set(["neon", "carbon"])),
+			).toThrow();
+		}
 	});
 	test("Claude のモデルは版を固定せずエイリアスのまま CLI に渡す", () => {
 		for (const model of VENDORS.claude) {
@@ -305,17 +298,8 @@ describe("describeFailure", () => {
 
 describe("受入テスト作成役", () => {
 	test("別ベンダーの中上位から選び、最上位は予備にする", () => {
-		expect(candidatesFor("acceptance", "haiku")).toEqual([
-			"neon",
-			"carbon",
-			"opus",
-			"fable",
-		]);
-		expect(candidatesFor("acceptance", "neon")).toEqual([
-			"opus",
-			"fable",
-			"carbon",
-		]);
+		expect(candidatesFor("acceptance", "haiku")).toEqual(["neon", "carbon"]);
+		expect(candidatesFor("acceptance", "neon")).toEqual(["opus", "fable"]);
 		expect(pickFor("acceptance", "opus", new Set(["neon"]))).toBe("carbon");
 	});
 });
