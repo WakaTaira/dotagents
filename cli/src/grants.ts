@@ -1,6 +1,4 @@
-// NixOS の agy のサンドボックスを動かすため、読み取り許可を agy の config.json に足す。
-// agy はサンドボックスに自分の実行ファイルしかマウントせず、/nix/store が見えないと動的リンカを
-// 見つけられずに起動できない（google-antigravity/antigravity-cli#1753）。上流で直ったら、このファイルは不要になる。
+// agy が確認なしで使ってよいものを、agy の config.json に許可として足す。
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "./context";
@@ -14,8 +12,22 @@ import {
 import { agyConfigDirs } from "./links";
 import type { Reporter } from "./report";
 
-/** サンドボックスに見せる場所。/run/current-system が無いと ls や cat などの基本コマンドが見つからない。 */
+/** 共有メモリの MCP サーバー（memory/mcp.js）。許可が無いと、メモを 1 件読むたびに確認が出る。 */
+const SHARED_MEMORY_GRANT = "mcp(shared_memory/*)";
+
+/**
+ * NixOS でサンドボックスに見せる場所。agy は自分の実行ファイルしかマウントせず、/nix/store が見えないと
+ * 動的リンカを見つけられずに起動できない（google-antigravity/antigravity-cli#1753。上流で直ったら不要になる）。
+ * /run/current-system が無いと ls や cat などの基本コマンドが見つからない。
+ */
 const NIX_PATHS = ["/nix/store", "/run/current-system"];
+
+/** このホストの agy に出す許可。 */
+function hostGrants(): string[] {
+	const onNixos = NIX_PATHS.every((path) => existsSync(path));
+	const nixPaths = onNixos ? NIX_PATHS : [];
+	return [SHARED_MEMORY_GRANT, ...nixPaths.map((path) => `read_file(${path})`)];
+}
 
 /** 既存の設定と許可を残したまま、足りない許可だけを加えた設定を返す。 */
 export function withGrants(config: JsonObject, grants: string[]): JsonObject {
@@ -37,10 +49,9 @@ function objectOf(value: unknown): JsonObject {
 	return isPlainObject(value) ? value : {};
 }
 
-/** NixOS でだけ許可を足す。config.json は agy が作るファイルのため、無ければ作らずに次の同期へ任せる。 */
+/** 許可を足す。config.json は agy が作るファイルのため、無ければ作らずに次の同期へ任せる。 */
 export function syncAgyGrants(ctx: Context, report: Reporter): void {
-	if (!NIX_PATHS.every((path) => existsSync(path))) return;
-	const grants = NIX_PATHS.map((path) => `read_file(${path})`);
+	const grants = hostGrants();
 	for (const dir of agyConfigDirs(ctx)) {
 		const path = join(dir, "config.json");
 		const config = readJsonObject(path);

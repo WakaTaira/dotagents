@@ -14,8 +14,8 @@ const INDEX_LINK = /^[-*] \[(.+)\]\(([^()]+\.md)\)/;
 const INDEX_MAX_LINES = 200;
 const INDEX_MAX_BYTES = 25_000;
 
-/** 呼び出したエージェントがそのまま読んで対処できる、保存しなかった理由。 */
-class SaveError extends Error {}
+/** 呼び出したエージェントがそのまま読んで対処できる、断った理由。 */
+class RequestError extends Error {}
 
 function readOrNull(file) {
 	try {
@@ -48,7 +48,7 @@ function versionOf(text) {
 function requiredText(input, key) {
 	const value = input[key];
 	if (typeof value !== "string" || value.trim() === "") {
-		throw new SaveError(`${key} が空である`);
+		throw new RequestError(`${key} が空である`);
 	}
 	return value.trim();
 }
@@ -68,11 +68,11 @@ function optionalLine(input, key) {
 function parseRequest(input) {
 	const type = requiredText(input, "type");
 	if (!NOTE_TYPES.includes(type)) {
-		throw new SaveError(`type は ${NOTE_TYPES.join(" / ")} のどれかである`);
+		throw new RequestError(`type は ${NOTE_TYPES.join(" / ")} のどれかである`);
 	}
 	const name = requiredText(input, "name").replace(/\.md$/, "");
 	if (!/^[a-z0-9][a-z0-9_-]*$/.test(name) || name === "memory") {
-		throw new SaveError(
+		throw new RequestError(
 			"name は英小文字・数字・ハイフンだけの短い名前にする（memory は索引と重なるため使えない）",
 		);
 	}
@@ -95,11 +95,9 @@ function noteName({ name, type }) {
 	return kebab.startsWith(`${type}-`) ? kebab.slice(type.length + 1) : kebab;
 }
 
-function listNotes(dir) {
+function listMarkdown(dir) {
 	try {
-		return fs
-			.readdirSync(dir)
-			.filter((file) => file.endsWith(".md") && file !== INDEX_FILE);
+		return fs.readdirSync(dir).filter((file) => file.endsWith(".md"));
 	} catch (error) {
 		if (error.code === "ENOENT") return [];
 		throw error;
@@ -140,7 +138,7 @@ function sameSubject(dir, notes, request, index) {
 
 /** 保存先のファイル名。ファイル名で指された既存のメモか、新しいメモ。同じ主題のメモが別にあれば断る。 */
 function targetFile(dir, request, index) {
-	const notes = listNotes(dir);
+	const notes = listMarkdown(dir).filter((file) => file !== INDEX_FILE);
 	if (notes.includes(`${request.name}.md`)) return `${request.name}.md`;
 	const known = sameSubject(dir, notes, request, index);
 	if (known) throw alreadyKnown(known, readOrNull(path.join(dir, known)));
@@ -148,7 +146,7 @@ function targetFile(dir, request, index) {
 }
 
 function alreadyKnown(file, current) {
-	return new SaveError(
+	return new RequestError(
 		[
 			`まだ保存していない。同じ主題のメモが既にある: ${file}`,
 			`下の内容に加えることが無ければ、保存しなくてよい。あれば、加える分だけを body にし、name に ${file} を付けて呼び直すこと（末尾に追記される）。別の事実なら name と title を変えること。`,
@@ -270,13 +268,40 @@ function readIndex(dir) {
 	const all = index.split("\n");
 	const lines = all.slice(0, INDEX_MAX_LINES);
 	while (Buffer.byteLength(lines.join("\n")) > INDEX_MAX_BYTES) lines.pop();
-	if (lines.length < all.length) lines.push(`（以降は省略。全文は ${file}）`);
+	if (lines.length < all.length) {
+		lines.push(`（以降は省略。全文は ${INDEX_FILE} にある）`);
+	}
 	return lines.join("\n");
+}
+
+// ---- 読み取り ----
+
+/** 名前が指すファイル。索引にあるファイル名のほか、メモどうしを繋ぐ [[name]] の名前でも探す。 */
+function namedFile(dir, name) {
+	const files = listMarkdown(dir);
+	return (
+		files.find((file) => file === name || file === `${name}.md`) ??
+		files.find((file) => frontmatterName(path.join(dir, file)) === name)
+	);
+}
+
+/** メモの全文を返す。 */
+function readNote(dir, input) {
+	const name = requiredLine(input, "name");
+	const file = namedFile(dir, name);
+	if (!file) {
+		const advice =
+			listMarkdown(dir).length === 0
+				? "このプロジェクトのメモリはまだ無い"
+				: "索引にあるファイル名を渡すこと";
+		throw new RequestError(`メモが無い: ${name}（${advice}）`);
+	}
+	return fs.readFileSync(path.join(dir, file), "utf8");
 }
 
 // ---- 保存 ----
 
-/** 事実を 1 件、新しいメモか既存のメモへの追記として保存し、索引を揃える。保存しない場合は SaveError を投げる。 */
+/** 事実を 1 件、新しいメモか既存のメモへの追記として保存し、索引を揃える。保存しない場合は RequestError を投げる。 */
 function saveNote(dir, input) {
 	const request = parseRequest(input);
 	const indexPath = path.join(dir, INDEX_FILE);
@@ -298,4 +323,11 @@ function saveNote(dir, input) {
 	};
 }
 
-module.exports = { NOTE_TYPES, SaveError, readIndex, saveNote, versionOf };
+module.exports = {
+	NOTE_TYPES,
+	RequestError,
+	readIndex,
+	readNote,
+	saveNote,
+	versionOf,
+};

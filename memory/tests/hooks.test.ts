@@ -49,13 +49,14 @@ function agy(env: Record<string, string> = {}): string {
 }
 
 describe("Codex", () => {
-	test("索引と、保存に使うツールを伝える", () => {
+	test("索引と、読み書きに使うツールを伝え、フォルダの場所は載せない", () => {
 		const dir = givenIndex(INDEX);
 		const message = codex();
-		expect(message).toStartWith(`# 共有メモリ（${dir}）\n`);
+		expect(message).toStartWith("# 共有メモリ\n");
 		expect(message).toContain(`\n\n${INDEX}\n\n（索引はここまで。`);
-		expect(message).toContain(`\`cat ${dir}/<ファイル名>\` で読む`);
+		expect(message).toContain("shared_memory の read ツール");
 		expect(message).toContain("shared_memory の save ツール");
+		expect(message).not.toContain(dir);
 	});
 
 	test("linked worktree では本体のリポジトリの索引を渡す", () => {
@@ -100,12 +101,11 @@ describe("Codex", () => {
 });
 
 describe("agy", () => {
-	test("索引と、フォルダへ直接書くことを伝える", () => {
-		const dir = givenIndex(INDEX);
+	test("Codex と同じ本文を渡す", () => {
+		givenIndex(INDEX);
 		const message = agy();
-		expect(message).toStartWith(`# 共有メモリ（${dir}）\n`);
-		expect(message).toContain(`\n\n${INDEX}\n\n（索引はここまで。`);
-		expect(message).toContain("このフォルダに書き");
+		expect(message).toContain(INDEX);
+		expect(codex()).toStartWith(`${message}\n\n（索引の版: `);
 	});
 
 	test("AGY_MEMORY_NO_RUN があれば何も出さない", () => {

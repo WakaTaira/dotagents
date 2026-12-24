@@ -200,11 +200,7 @@ function childLinkDirs(ctx: Context): ChildLinkDir[] {
 		},
 		...agyConfigDirs(ctx).map((config) => ({
 			dir: join(config, "rules"),
-			collect: () =>
-				collectMarkdown([
-					join(ctx.pub, "rules"),
-					join(ctx.root, "rules", "agy"),
-				]),
+			collect: () => collectMarkdown([join(ctx.pub, "rules")]),
 		})),
 		{
 			dir: join(geminiConfig, "skills"),

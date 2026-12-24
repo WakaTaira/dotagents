@@ -7,7 +7,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { readIndex, SaveError, saveNote } from "../store.js";
+import { RequestError, readIndex, readNote, saveNote } from "../store.js";
 import { cleanUp, tempDir } from "./helpers";
 
 let dir: string;
@@ -34,15 +34,15 @@ function given(files: Record<string, string>): void {
 	}
 }
 
-/** 保存が断られたときの理由。断られなければテストを失敗させる。 */
-function refusal(input: Record<string, unknown>): string {
+/** 断られたときの理由。断られなければテストを失敗させる。 */
+function refusal(input: Record<string, unknown>, request = saveNote): string {
 	try {
-		saveNote(dir, input);
+		request(dir, input);
 	} catch (error) {
-		if (error instanceof SaveError) return error.message;
+		if (error instanceof RequestError) return error.message;
 		throw error;
 	}
-	throw new Error("保存が断られなかった");
+	throw new Error("断られなかった");
 }
 
 describe("新しいメモ", () => {
@@ -254,6 +254,34 @@ test("不正な依頼は何も書かずに断る", () => {
 	expect(existsSync(dir)).toBe(false);
 });
 
+describe("readNote", () => {
+	const text = "---\nname: env-foo\n---\n\n本文\n";
+
+	test("索引のファイル名でも、メモどうしを繋ぐ名前でも、全文を返す", () => {
+		given({ "MEMORY.md": "索引\n", "env_foo.md": text, "b.md": "別\n" });
+		for (const name of ["env_foo.md", "env_foo", "env-foo"]) {
+			expect(readNote(dir, { name })).toBe(text);
+		}
+		expect(readNote(dir, { name: "MEMORY.md" })).toBe("索引\n");
+	});
+
+	test("メモリがまだ無ければ、そのことを伝える", () => {
+		expect(refusal({ name: "MEMORY.md" }, readNote)).toBe(
+			"メモが無い: MEMORY.md（このプロジェクトのメモリはまだ無い）",
+		);
+	});
+
+	test("無いメモと、フォルダの外を指す名前は断る", () => {
+		given({ "env_foo.md": text, "../secret.md": "外\n" });
+		for (const name of ["none.md", "../secret.md", join(dir, "env_foo.md")]) {
+			expect(refusal({ name }, readNote)).toBe(
+				`メモが無い: ${name}（索引にあるファイル名を渡すこと）`,
+			);
+		}
+		expect(refusal({}, readNote)).toBe("name が空である");
+	});
+});
+
 test("readIndex は Claude Code に届く範囲で切り、切ったことを示す", () => {
 	expect(readIndex(dir)).toBeNull();
 	given({ "MEMORY.md": "\n- [A](a.md) — a\n" });
@@ -262,5 +290,5 @@ test("readIndex は Claude Code に届く範囲で切り、切ったことを示
 	given({ "MEMORY.md": long.join("\n") });
 	const lines = readIndex(dir)?.split("\n") ?? [];
 	expect(lines).toHaveLength(84);
-	expect(lines.at(-1)).toContain("以降は省略");
+	expect(lines.at(-1)).toBe("（以降は省略。全文は MEMORY.md にある）");
 });

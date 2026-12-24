@@ -28,13 +28,10 @@ export interface Conversation {
 }
 
 /** relay の agy セッションで読み込まないグローバルルール一覧。 */
-export const RELAY_EXCLUDED_AGY_RULES = [
-	"output-style.md",
-	"memory.md",
-] as const;
+export const RELAY_EXCLUDED_AGY_RULES = ["output-style.md"] as const;
 
 /**
- * stateRoot/.agents/rules.json を用意し、relay 起動時に agy が口調とメモリルールを読まないようにする。
+ * stateRoot/.agents/rules.json を用意し、relay 起動時に agy が口調のルールを読まないようにする。
  * agy は --add-dir で渡したフォルダ配下の .agents/rules.json の exclude をグローバルルールへも適用する。
  */
 export function ensureAgyRulesExclude(stateRoot: string): void {
@@ -83,6 +80,7 @@ function writeAgyConfig(stateRoot: string, name: string, value: unknown): void {
 
 /**
  * モデルに合わせた起動コマンド。口調と自動メモリは外す。
+ * AGY_MEMORY_NO_RUN は、共有メモリの索引を差し込む hook と、読み書きする MCP サーバーの両方を止める。
  * CLAUDE_CODE_DISABLE_TERMINAL_TITLE は付けない（Rex への working / done の通知まで止まり、完了を検出できなくなる）。
  * agyGrants は agy のセッション限定の許可ルールで、--settings で渡すため保存されない。
  * resume があれば再開の引数を付け、newId は無視する。agy は起動時に ID を指定できないため newId を使わない。

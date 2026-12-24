@@ -1,4 +1,4 @@
-// agy のサンドボックス用の読み取り許可を足す処理の単体テスト。
+// agy に出す許可を足す処理の単体テスト。
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,39 +11,41 @@ import {
 	runCli,
 } from "./acceptance/helpers";
 
-const GRANTS = ["read_file(/nix/store)", "read_file(/run/current-system)"];
+const NIX_GRANTS = ["read_file(/nix/store)", "read_file(/run/current-system)"];
 const onNixos = existsSync("/nix/store") && existsSync("/run/current-system");
+const GRANTS = ["mcp(shared_memory/*)", ...(onNixos ? NIX_GRANTS : [])];
 
 describe("withGrants", () => {
 	test("他の設定と既存の許可を残し、足りない許可だけを加える", () => {
+		const [known, ...missing] = NIX_GRANTS;
 		const config = {
 			plugins: { swarm: { enabled: true } },
 			userSettings: {
 				theme: "x",
 				globalPermissionGrants: {
-					allow: ["command(ls)", GRANTS[0]],
+					allow: ["command(ls)", known],
 					deny: ["command(rm)"],
 				},
 			},
 		};
-		expect(withGrants(config, GRANTS)).toEqual({
+		expect(withGrants(config, NIX_GRANTS)).toEqual({
 			plugins: { swarm: { enabled: true } },
 			userSettings: {
 				theme: "x",
 				globalPermissionGrants: {
-					allow: ["command(ls)", ...GRANTS],
+					allow: ["command(ls)", known, ...missing],
 					deny: ["command(rm)"],
 				},
 			},
 		});
 	});
 	test("揃っていれば元の設定をそのまま返す", () => {
-		const config = withGrants({}, GRANTS);
-		expect(withGrants(config, GRANTS)).toBe(config);
+		const config = withGrants({}, NIX_GRANTS);
+		expect(withGrants(config, NIX_GRANTS)).toBe(config);
 	});
 });
 
-describe.if(onNixos)("sync での許可の配布", () => {
+describe("sync での許可の配布", () => {
 	const fixtures: Fixture[] = [];
 	afterEach(() => {
 		for (const fx of fixtures.splice(0)) removeFixture(fx);

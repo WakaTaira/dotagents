@@ -1,11 +1,12 @@
-// 共有メモリへ保存する MCP サーバー（stdio）。node だけで動き、外部の依存を持たない。
-// Codex は作業フォルダの外への書き込みをサンドボックスで止める。~/.claude/projects を書き込み可に
-// 設定すれば通るが、Codex が動かすどのコマンドからも全プロジェクトの記録を書き換えられてしまう。
-// そこで許可は広げず、サンドボックスの外で動くこのサーバーに、今のプロジェクトへの保存だけを任せる。
+// 共有メモリを読み書きする MCP サーバー（stdio）。node だけで動き、外部の依存を持たない。
+// メモリは作業フォルダの外にあるため、Codex は書き込みをサンドボックスで止め、agy は 1 件読むだけでも確認を求める。
+// ~/.claude/projects を許可すれば通るが、全プロジェクトのメモリと会話の記録まで触れるようになってしまう。
+// そこで許可は広げず、今のプロジェクトのメモリの読み書きだけを、このサーバーに任せる。
 const readline = require("node:readline");
 const { fileURLToPath } = require("node:url");
+const { recordedDirectory } = require("./agy-conversations.js");
 const { memoryDir } = require("./project.js");
-const { NOTE_TYPES, SaveError, saveNote } = require("./store.js");
+const { NOTE_TYPES, RequestError, readNote, saveNote } = require("./store.js");
 
 /** 対応する MCP の版。使う機能はどの版でも同じため、要求された版をそのまま返す。 */
 const PROTOCOL_VERSIONS = [
@@ -19,10 +20,33 @@ const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 /** 宣言しておくと、Codex がツールの呼び出しごとに会話の作業ディレクトリを `_meta` で渡す。 */
 const SANDBOX_STATE = "codex/sandbox-state-meta";
 
+/** agy がツールの呼び出しごとに `_meta` で渡す会話の番号。サブエージェントの会話には、大元の会話の番号も付く。 */
+const AGY_CONVERSATION = "antigravity.google/conversation_id";
+const AGY_ROOT_CONVERSATION = "antigravity.google/root_conversation_id";
+
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
 
 const text = (description) => ({ type: "string", description });
+
+/** agy では会話を圧縮すると索引が消え、渡し直されない。そのため、索引そのものもこのツールで開けることを案内する。 */
+const READ_TOOL = {
+	name: "read",
+	title: "共有メモリを読む",
+	description:
+		"Claude Code と共有する、このプロジェクトのメモを 1 件、全文で返す。索引（MEMORY.md）の各行は見出しにすぎず、理由・手順・例外はメモにしか無いため、関係する行があれば、答える前・手を付ける前に読む。会話の中に索引が見当たらないとき（要約されて消えた後など）は、先に MEMORY.md を読む。",
+	inputSchema: {
+		type: "object",
+		properties: {
+			name: text(
+				"索引にあるファイル名（例: project_foo.md）。メモの本文にある [[name]] の名前でもよい",
+			),
+		},
+		required: ["name"],
+		additionalProperties: false,
+	},
+	annotations: { readOnlyHint: true, openWorldHint: false },
+};
 
 const SAVE_TOOL = {
 	name: "save",
@@ -85,14 +109,18 @@ function initialize({ protocolVersion }) {
 }
 
 /**
- * 会話の作業ディレクトリ。1 つのサーバーを複数の会話が共有しうるため、このプロセスの作業ディレクトリでは
- * 代用せず、渡されなければ保存しない（別のプロジェクトのメモリへ書かないため）。
+ * 会話の作業ディレクトリ。Codex は呼び出しに付けて渡し、agy の会話は hook の控えから引く。
+ * 分からないとき、このプロセスの作業ディレクトリでは代用しない。1 つのサーバーを複数の会話が共有しうるため、
+ * 別のプロジェクトのメモリを触ってしまうためである。
  */
-function conversationDirectory(meta) {
-	const cwd = meta?.[SANDBOX_STATE]?.sandboxCwd;
+function conversationDirectory(meta = {}) {
+	const cwd =
+		meta[SANDBOX_STATE]?.sandboxCwd ??
+		recordedDirectory(meta[AGY_CONVERSATION]) ??
+		recordedDirectory(meta[AGY_ROOT_CONVERSATION]);
 	if (typeof cwd !== "string") {
-		throw new SaveError(
-			"会話の作業ディレクトリが渡されなかったため、どのプロジェクトのメモリか決められない",
+		throw new RequestError(
+			"会話の作業ディレクトリが分からず、どのプロジェクトのメモリか決められない。この会話では共有メモリを使えない。",
 		);
 	}
 	return cwd.startsWith("file:") ? fileURLToPath(cwd) : cwd;
@@ -108,23 +136,33 @@ function describeSaved({ path, created, indexTooLong }) {
 	return lines.join("\n");
 }
 
-function save(params) {
-	const dir = memoryDir(conversationDirectory(params._meta));
-	return describeSaved(saveNote(dir, params.arguments ?? {}));
-}
+/** ツールの定義と、メモリのフォルダと引数を受け取って結果の本文を返す処理。 */
+const ALL_TOOLS = [
+	{ definition: READ_TOOL, run: readNote },
+	{
+		definition: SAVE_TOOL,
+		run: (dir, input) => describeSaved(saveNote(dir, input)),
+	},
+];
+
+/** relay が動かす agy には、普段の会話の記憶を混ぜないため、ツールを見せない（hook も同じ変数で止まる）。 */
+const TOOLS = process.env.AGY_MEMORY_NO_RUN ? [] : ALL_TOOLS;
 
 /** ツールの失敗は、エージェントが読んで直せるように結果の本文で返す。 */
 function callTool(params) {
-	if (params.name !== SAVE_TOOL.name) {
+	const tool = TOOLS.find(({ definition }) => definition.name === params.name);
+	if (!tool) {
 		throw new RpcError(INVALID_PARAMS, `ツールが無い: ${params.name}`);
 	}
 	try {
-		return { content: [{ type: "text", text: save(params) }] };
+		const dir = memoryDir(conversationDirectory(params._meta));
+		const result = tool.run(dir, params.arguments ?? {});
+		return { content: [{ type: "text", text: result }] };
 	} catch (error) {
 		const reason =
-			error instanceof SaveError
+			error instanceof RequestError
 				? error.message
-				: `保存に失敗した: ${error.message}`;
+				: `メモリの読み書きに失敗した: ${error.message}`;
 		return { content: [{ type: "text", text: reason }], isError: true };
 	}
 }
@@ -132,7 +170,7 @@ function callTool(params) {
 const METHODS = new Map([
 	["initialize", initialize],
 	["ping", () => ({})],
-	["tools/list", () => ({ tools: [SAVE_TOOL] })],
+	["tools/list", () => ({ tools: TOOLS.map(({ definition }) => definition) })],
 	["tools/call", callTool],
 ]);
 
@@ -162,4 +200,4 @@ function main() {
 	});
 }
 
-module.exports = { main, respond };
+module.exports = { main };
