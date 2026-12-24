@@ -1,7 +1,8 @@
-// MCP サーバーの定義を Claude（~/.claude.json）と agy（mcp_config.json）へ配る。
+// MCP サーバーの定義を Claude（~/.claude.json）・agy（mcp_config.json）・Codex（config.toml）へ配る。
 // 解決した環境変数の値は出力しない。警告には変数名だけを載せる。
 import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { syncCodexMcp } from "./codex-mcp";
 import type { Context } from "./context";
 import {
 	formatJson,
@@ -15,8 +16,18 @@ import {
 import { agyConfigDirs } from "./links";
 import { FatalError, type Reporter } from "./report";
 
-type Harness = "claude" | "agy";
-type ServerMap = Record<string, JsonObject>;
+type Harness = "claude" | "agy" | "codex";
+export type ServerMap = Record<string, JsonObject>;
+
+/**
+ * 環境ごとに読む定義ファイル。同名のサーバーは後のファイルが勝つ。
+ * Codex の MCP サーバーはホストごとに config.toml で管理するため、共通の定義は配らない。
+ */
+const SERVER_FILES: Record<Harness, string[]> = {
+	claude: ["common.json", "claude.json"],
+	agy: ["common.json", "agy.json"],
+	codex: ["codex.json"],
+};
 
 /** Claude 側で解決する env の値の形（値全体が 1 つの変数）。既存 sync-mcp と同じ。 */
 const CLAUDE_ENV_VAR = /^\$([A-Z_][A-Z0-9_]*)$/;
@@ -34,12 +45,13 @@ const SECRET_FILE_MODE = 0o600;
 export function syncMcp(ctx: Context, report: Reporter): void {
 	syncClaudeMcp(ctx, loadServers(ctx, "claude"), report);
 	syncAgyMcp(ctx, loadServers(ctx, "agy"), report);
+	syncCodexMcp(ctx, loadServers(ctx, "codex"), report);
 }
 
-/** common と harness 側のサーバーを集める。同名は harness 側が勝つ。 */
+/** 環境に配るサーバーを定義ファイルから集める。 */
 function loadServers(ctx: Context, harness: Harness): ServerMap {
 	const servers: ServerMap = {};
-	for (const file of ["common.json", `${harness}.json`]) {
+	for (const file of SERVER_FILES[harness]) {
 		const path = join(ctx.root, "mcp", file);
 		const config = readJsonObject(path);
 		if (config === null) continue;

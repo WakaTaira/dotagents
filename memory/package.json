@@ -1,0 +1,8 @@
+{
+  "name": "shared-memory",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "bun test"
+  }
+}
