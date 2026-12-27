@@ -11,8 +11,11 @@ import {
 } from "./fsutil";
 import type { Reporter } from "./report";
 
-/** 丸ごと置き換えず子キー単位でマージするキー。マシン固有の env を残すため。 */
-const MERGE_KEYS = new Set(["env"]);
+/**
+ * 丸ごと置き換えず子キー単位でマージするキー。
+ * マシン固有の env と、Rex 等の外部ツールがローカルに登録した hook を残すため。
+ */
+const MERGE_KEYS = new Set(["env", "hooks"]);
 
 /** ~/.claude/settings.json の場所。 */
 export function claudeSettingsPath(ctx: Context): string {
