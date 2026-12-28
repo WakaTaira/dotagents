@@ -31,11 +31,23 @@ export function locateTranscript(
 	);
 }
 
+/** 画面に出ている会話の ID。裏へ移した会話を映しているときは、その裏の会話を指す。 */
+function claudeSessionId(root: string, proc: Proc): string | null {
+	const read = (...path: string[]) => {
+		const file = join(root, ...path);
+		return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+	};
+	const session = read("sessions", `${proc.pid}.json`);
+	const job =
+		session?.parkedJobId ?? proc.args.match(/\sattach\s+([\da-f]+)/)?.[1];
+	const shown = job ? read("jobs", job, "state.json") : session;
+	return shown?.sessionId ?? null;
+}
+
 function claudePath(proc: Proc): string | null {
 	const root = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-	const session = join(root, "sessions", `${proc.pid}.json`);
-	if (!existsSync(session)) return null;
-	const { sessionId } = JSON.parse(readFileSync(session, "utf8"));
+	const sessionId = claudeSessionId(root, proc);
+	if (!sessionId) return null;
 	const projects = join(root, "projects");
 	const paths = readdirSync(projects).map((dir) =>
 		join(projects, dir, `${sessionId}.jsonl`),

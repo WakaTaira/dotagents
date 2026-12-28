@@ -77,9 +77,14 @@ export function findAgent(
 	return null;
 }
 
+/** Claude Code が裏の会話のために動かす、自身の部品。画面を閉じても会話は裏で続く。 */
+const isClaudePart = (args: string) =>
+	/\s(--bg-spare|--bg-pty-host|daemon run)(\s|$)/.test(args);
+
 function innermost(procs: Proc[], proc: Proc, agent: Agent): Proc {
 	const inner = childrenOf(procs, proc.pid).find(
-		(p) => agentOf(p.args) === agent && !isOneShot(p.args),
+		(p) =>
+			agentOf(p.args) === agent && !isOneShot(p.args) && !isClaudePart(p.args),
 	);
 	return inner ? innermost(procs, inner, agent) : proc;
 }
@@ -122,7 +127,8 @@ export function runningWork(
 
 	const own = ancestry(procs, self);
 	return [...byAgent, ...byShell]
-		.filter((p) => !own.includes(p) && p.age >= MOMENT_SEC)
+		.filter((p) => !own.includes(p) && !isClaudePart(p.args))
+		.filter((p) => p.age >= MOMENT_SEC)
 		.map((p) => label(procs, p));
 }
 

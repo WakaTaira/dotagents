@@ -8,12 +8,13 @@ const MAIN = join(__dirname, "..", "handoff", "src", "main.ts");
 const NEEDS_CONFIRM = 3;
 
 /** 「codex --force 続きをやって」を、引き継ぎコマンドの引数に分ける。 */
-function toArgs(text) {
+function toArgs(text, sessionId) {
 	const [, target, force, request] = text
 		.trim()
 		.match(/^(\S*)(\s+--force(?=\s|$))?\s*([\s\S]*)$/);
 	return [
 		"--hook",
+		sessionId,
 		...(force ? ["--force"] : []),
 		"--",
 		target,
@@ -24,7 +25,9 @@ function toArgs(text) {
 function main() {
 	const input = JSON.parse(readFileSync(0, "utf8"));
 	const args = (input.command_args ?? "").trim();
-	const r = spawnSync("bun", [MAIN, ...toArgs(args)], { encoding: "utf8" });
+	const r = spawnSync("bun", [MAIN, ...toArgs(args, input.session_id)], {
+		encoding: "utf8",
+	});
 	const output = r.error
 		? `エラー: bun を起動できない: ${r.error.message}`
 		: `${r.stdout}${r.stderr}`.trim();

@@ -44,6 +44,22 @@ test("包みの中の本体を見つけ、止まる作業だけを挙げる", ()
 	]);
 });
 
+test("裏へ移した会話を映す画面では、画面側の本体を選び、Claude の部品と MCP を挙げない", () => {
+	const procs = parseProcesses(`
+  10 1 900 -zsh
+  11 10 890 claude
+  12 11 889 npm exec @playwright/mcp
+  13 11 500 /home/u/.local/bin/claude daemon run --origin transient
+  14 13 500 claude bg-pty-host --bg-pty-host /tmp/a
+  15 14 500 claude bg-spare --bg-spare /tmp/a
+  16 13 20 claude bg-spare --bg-spare /tmp/b
+`);
+	const found = findAgent(procs, 10);
+	expect(found?.proc.pid).toBe(11);
+	if (!found) throw new Error("見つからない");
+	expect(runningWork(procs, 10, found.proc, 99)).toEqual([]);
+});
+
 test("入力欄からの呼び出しでは、本体の作業中を警告しない", () => {
 	const states = [
 		{ id: "", state: "working", title: "考え中" },

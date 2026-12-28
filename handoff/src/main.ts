@@ -25,7 +25,7 @@ const USAGE = [
 	"  --block <ID>  引き継ぎ元のペイン（省略時は自分のペイン）",
 	"  --force       動いている作業があっても続ける",
 	"  --dry-run     引き継ぎの文書だけを作り、画面は変えない",
-	"  --hook        会話の入力欄から呼ばれたとき（AI 本体の作業中の判定を省く）",
+	"  --hook <ID>   会話の入力欄から呼ばれたとき、その会話の ID（AI 本体の作業中の判定を省く）",
 ].join("\n");
 
 /** 動いている作業があり、確認が要るときの終了コード。 */
@@ -42,7 +42,8 @@ interface Options {
 	block: string;
 	force: boolean;
 	dryRun: boolean;
-	hook: boolean;
+	/** 入力欄から呼ばれたときの、呼び出し元の会話の ID。 */
+	hook?: string;
 }
 
 function parseOptions(argv: string[]): Options | null {
@@ -53,7 +54,7 @@ function parseOptions(argv: string[]): Options | null {
 			block: { type: "string" },
 			force: { type: "boolean", default: false },
 			"dry-run": { type: "boolean", default: false },
-			hook: { type: "boolean", default: false },
+			hook: { type: "string" },
 		},
 	});
 	const target = AGENTS.find((a) => a === positionals[0]);
@@ -154,6 +155,11 @@ async function run(options: Options): Promise<number> {
 	if (!pane || !source)
 		throw new Error("このペインで動いている AI が見つからない");
 	const file = locateTranscript(source.agent, source.proc, pane.cwd);
+	// 裏へ移した会話には、別のペインの ID が渡ることがある。違う画面を閉じないよう、ここで止める。
+	if (options.hook && !file.endsWith(`${options.hook}.jsonl`))
+		throw new Error(
+			"この会話を映している画面を特定できない。Rex のコマンドパレットから引き継ぐこと",
+		);
 	const { items, busy } = READERS[source.agent](readFileSync(file, "utf8"));
 	if (items.length === 0) throw new Error("引き継ぐ会話がまだ無い");
 
@@ -161,7 +167,7 @@ async function run(options: Options): Promise<number> {
 		busy,
 		programStates(options.block),
 		runningWork(procs, pane.root, source.proc, process.pid),
-		options.hook,
+		options.hook !== undefined,
 	);
 	const list = found.map((w) => `- ${w}`);
 	if (list.length > 0 && !options.force && !options.dryRun) {
