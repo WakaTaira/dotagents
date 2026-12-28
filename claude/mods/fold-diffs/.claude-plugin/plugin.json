@@ -1,0 +1,5 @@
+{
+	"name": "fold-diffs",
+	"version": "0.1.0",
+	"description": "編集結果の差分を増減行数の 1 行に畳む（ctrl+o で全文）"
+}

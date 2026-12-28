@@ -1,2 +1,5 @@
 # Rust ビルド成果物はコミットしない（各マシンで cargo build --release する）
 claude/statusline/target/
+# Claude Code が読み込み時に書き出す型定義
+claude/mods/*/.claude-plugin/types/
+claude/mods/*/tsconfig.json
