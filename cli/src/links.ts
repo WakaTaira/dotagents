@@ -149,6 +149,23 @@ function fixedLinks(ctx: Context): LinkSpec[] {
 			target: join(p, "settings", "codex", "hooks.json"),
 		},
 		...agyHooksLinks(ctx),
+		...rexLinks(ctx),
+	];
+}
+
+/** Rex の設定と、引き継ぎコマンドのリンク。Windows では入口が Rex と Claude Code だけになる。 */
+function rexLinks(ctx: Context): LinkSpec[] {
+	const target = join(ctx.pub, "rex", "init.lua");
+	if (ctx.os === "windows") {
+		const dest = join(ctx.home, "AppData", "Roaming", "rex", "init.lua");
+		return [{ dest, target }];
+	}
+	return [
+		{ dest: join(ctx.home, ".config", "rex", "init.lua"), target },
+		{
+			dest: join(ctx.home, ".local", "bin", "handoff"),
+			target: join(ctx.pub, "handoff", "src", "main.ts"),
+		},
 	];
 }
 
