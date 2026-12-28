@@ -42,6 +42,49 @@ function applyKey(key: string, current: unknown, incoming: unknown): unknown {
 	return incoming;
 }
 
+/** 配布元のファイルを使う設定か。 */
+const pointsToSource = (value: unknown) =>
+	JSON.stringify(value)?.includes("dotagents") ?? false;
+
+/**
+ * 配布元を向いているのに、共有側から無くなった env と hook を除く。
+ * それ以外のローカルの設定は、誰が書いたか区別できないため残す。
+ */
+export function dropOrphans(local: JsonObject, shared: JsonObject): JsonObject {
+	const result: JsonObject = { ...local };
+	const listed = (key: string) =>
+		isPlainObject(shared[key]) ? shared[key] : {};
+	if (isPlainObject(local.env)) {
+		result.env = Object.fromEntries(
+			Object.entries(local.env).filter(
+				([name, value]) => name in listed("env") || !pointsToSource(value),
+			),
+		);
+	}
+	if (isPlainObject(local.hooks)) {
+		result.hooks = Object.fromEntries(
+			Object.entries(local.hooks).flatMap(([event, groups]) => {
+				if (event in listed("hooks") || !pointsToSource(groups))
+					return [[event, groups]];
+				const rest = withoutSourceHooks(groups);
+				return rest.length > 0 ? [[event, rest]] : [];
+			}),
+		);
+	}
+	return result;
+}
+
+/** hook のまとまりから、配布元を向くものだけを除く。 */
+function withoutSourceHooks(groups: unknown): unknown[] {
+	if (!Array.isArray(groups)) return [];
+	return groups.flatMap((group) => {
+		if (!pointsToSource(group)) return [group];
+		if (!isPlainObject(group) || !Array.isArray(group.hooks)) return [];
+		const hooks = group.hooks.filter((hook) => !pointsToSource(hook));
+		return hooks.length > 0 ? [{ ...group, hooks }] : [];
+	});
+}
+
 /** 層のファイルの並び（重ねる順）。 */
 function layerPaths(ctx: Context): string[] {
 	const dir = join(ctx.root, "settings", "claude");
@@ -70,7 +113,7 @@ export function syncSettings(ctx: Context, report: Reporter): void {
 	const path = claudeSettingsPath(ctx);
 	const local = readJsonObject(path);
 	if (local === null && Object.keys(merged).length === 0) return;
-	const next = overlay(local ?? {}, merged);
+	const next = overlay(dropOrphans(local ?? {}, merged), merged);
 	if (local !== null && sameJsonText(local, next)) return;
 	mkdirSync(dirname(path), { recursive: true });
 	writeJson(path, next);

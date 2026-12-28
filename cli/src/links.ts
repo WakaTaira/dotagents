@@ -46,16 +46,23 @@ const EXCLUDED_MARKDOWN = "PROVENANCE.md";
 /** リンクの同期を行う。 */
 export function syncLinks(ctx: Context, report: Reporter): void {
 	syncCodexLinks(ctx, report);
-	for (const spec of planLinks(ctx)) ensureLink(spec, report);
-	const managedRoots = managedLinkRoots(ctx);
-	for (const { dir } of childLinkDirs(ctx)) {
-		pruneDanglingLinks(dir, managedRoots, report);
-	}
+	const plan = planLinks(ctx);
+	for (const spec of plan) ensureLink(spec, report);
+	pruneUnlistedLinks(ctx, plan, report);
+}
+
+/** syncCodexLinks が自分で掃除まで行うディレクトリ。 */
+function codexLinkDirs(ctx: Context) {
+	return {
+		skills: join(ctx.home, ".agents", "skills"),
+		agents: join(ctx.home, ".codex", "agents"),
+	};
 }
 
 /** 旧 dotcodex の配布元が残っていても、同名の管理リンクだけを移行する。 */
 function syncCodexLinks(ctx: Context, report: Reporter): void {
 	const legacy = join(ctx.home, ".codex", "repo");
+	const dirs = codexLinkDirs(ctx);
 	const roots = [
 		join(legacy, ".agents", "skills"),
 		join(legacy, "pub", ".agents", "skills"),
@@ -63,19 +70,14 @@ function syncCodexLinks(ctx: Context, report: Reporter): void {
 			["common", "codex"].map((kind) => join(repo, "skills", kind)),
 		),
 	];
-	syncManagedLinks(
-		join(ctx.home, ".agents", "skills"),
-		roots,
-		collectSkills(ctx, "codex"),
-		report,
-	);
+	syncManagedLinks(dirs.skills, roots, collectSkills(ctx, "codex"), report);
 	const agents: SourceMap = new Map();
 	const dir = join(ctx.root, "codex", "agents");
 	for (const name of listChildren(dir, (s) => s.isFile())) {
 		if (name.endsWith(".toml")) addSource(agents, name, join(dir, name));
 	}
 	syncManagedLinks(
-		join(ctx.home, ".codex", "agents"),
+		dirs.agents,
 		[
 			dir,
 			join(legacy, ".codex", "agents"),
@@ -183,7 +185,6 @@ function agyHooksLinks(ctx: Context): LinkSpec[] {
 
 /**
  * 子要素ごとにリンクを張るディレクトリの一覧。
- * リンクを張る対象と、切れたリンクを掃除する対象は、この一覧で一致させる。
  */
 function childLinkDirs(ctx: Context): ChildLinkDir[] {
 	const claude = join(ctx.home, ".claude");
@@ -305,40 +306,71 @@ function createLink(
 }
 
 /**
- * 切れたリンクのうち、先が管理下のものを消す。それ以外のリンクと実体には触れない。
- * 先の確認が権限等で失敗した場合（ENOENT・ENOTDIR 以外）は、切れていると断定せず残す。
+ * 配布元を向いているのに、張るべき一覧に無いリンクを消す。配布元を正とするため、配った記録は持たない。
+ * 配布元の外を向くリンクと実体には触れない。
  */
-function pruneDanglingLinks(
-	dir: string,
-	managedRoots: string[],
+function pruneUnlistedLinks(
+	ctx: Context,
+	plan: LinkSpec[],
 	report: Reporter,
 ): void {
-	if (!existsSync(dir)) return;
-	for (const name of readdirSync(dir)) {
-		const path = join(dir, name);
-		if (!lstatOrNull(path)?.isSymbolicLink()) continue;
-		if (!isDangling(path)) continue;
-		const target = linkTarget(path);
-		if (!managedRoots.some((root) => isUnder(target, root))) continue;
-		removeLink(path);
-		report.change(`PRUNE: ${path}`);
+	const listed = new Set(plan.map(({ dest }) => comparablePath(dest)));
+	const roots = managedLinkRoots(ctx);
+	const skipped = new Set(
+		[
+			...roots,
+			...Object.values(codexLinkDirs(ctx)),
+			// 口調の同期（style.ts）が扱う
+			join(ctx.home, ".codex", "AGENTS.md"),
+		].map(comparablePath),
+	);
+	const visit = (dir: string, depth: number): void => {
+		for (const path of childPaths(dir)) {
+			if (skipped.has(comparablePath(path))) continue;
+			const stats = lstatOrNull(path);
+			if (stats?.isSymbolicLink()) {
+				if (listed.has(comparablePath(path))) continue;
+				if (!roots.some((root) => isUnder(linkTarget(path), root))) continue;
+				removeLink(path);
+				report.change(`PRUNE: ${path}`);
+			} else if (depth > 1 && stats?.isDirectory()) {
+				visit(path, depth - 1);
+			}
+		}
+	};
+	for (const { dir, depth } of linkSearchDirs(ctx)) visit(dir, depth);
+}
+
+/** リンクを探す場所と深さ。固定のリンクを新しい場所に足すときは、その場所がここに含まれることを確かめる。 */
+function linkSearchDirs(ctx: Context): { dir: string; depth: number }[] {
+	return [
+		{ dir: join(ctx.home, ".claude"), depth: 2 },
+		{ dir: join(ctx.home, ".codex"), depth: 2 },
+		{ dir: join(ctx.home, ".agents"), depth: 2 },
+		{ dir: join(ctx.home, ".gemini"), depth: 1 },
+		...agyConfigDirs(ctx).map((dir) => ({ dir, depth: 2 })),
+		{ dir: join(ctx.home, ".config"), depth: 2 },
+		{ dir: join(ctx.home, ".local", "bin"), depth: 1 },
+		...(ctx.os === "windows"
+			? [{ dir: join(ctx.home, "AppData", "Roaming"), depth: 2 }]
+			: []),
+	];
+}
+
+/** 直下のパスのうち、ふつうのファイル以外を並べる。読めないディレクトリは空とする。 */
+function childPaths(dir: string): string[] {
+	try {
+		return readdirSync(dir, { withFileTypes: true })
+			.filter((entry) => !entry.isFile())
+			.map((entry) => join(dir, entry.name));
+	} catch {
+		return [];
 	}
 }
 
-/** 切れたリンクを消してよい先の根。現在の private と、旧配置の ~/.claude/repo。 */
+/** 配布元とみなす根。現在の private と、旧配置の ~/.claude/repo。 */
 function managedLinkRoots(ctx: Context): string[] {
 	return [ctx.root, join(ctx.home, ".claude", "repo")];
-}
-
-/** リンクの先が存在しないことを確かめられたか。 */
-function isDangling(path: string): boolean {
-	try {
-		statSync(path);
-		return false;
-	} catch (error) {
-		const code = errorCode(error);
-		return code === "ENOENT" || code === "ENOTDIR";
-	}
 }
 
 /** path が root そのものか、root 配下か（パス要素単位で判定する）。 */
