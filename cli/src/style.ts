@@ -1,4 +1,4 @@
-// 口調（output style）の選択状態と、agy・Codex 向けの生成物を扱う。
+// 口調（output style）の選択状態と、agy・Codex・Grok 向けの生成物を扱う。
 import {
 	existsSync,
 	lstatSync,
@@ -30,7 +30,7 @@ const NONE = "none";
 /** id が none のときに Claude へ渡す outputStyle。 */
 const CLAUDE_DEFAULT_STYLE = "default";
 
-const AGY_STYLE_FILENAME = "output-style.md";
+const STYLE_RULE_FILENAME = "output-style.md";
 const STYLE_HEADING = "# 応答の声色";
 const STYLE_NOTE =
 	"以下は応答の声色だけを変更する。作業手順、ツールの使い方、安全要件、コーディング規約、事実性は必ず維持すること。ただし、ユーザーとの会話ではない作業（サブエージェントや relay の手紙処理）ではこの声色を使わず平叙文で書くこと。";
@@ -54,7 +54,7 @@ function legacyGeminiMdPath(ctx: Context): string {
 /** agy の口調ルールの配置先一覧（~/.gemini/config と T3 の各プロファイル）。 */
 function agyStyleRulePaths(ctx: Context): string[] {
 	return agyConfigDirs(ctx).map((dir) =>
-		join(dir, "rules", AGY_STYLE_FILENAME),
+		join(dir, "rules", STYLE_RULE_FILENAME),
 	);
 }
 
@@ -258,9 +258,14 @@ function codexInstructions(ctx: Context, id: string): string | null {
 	if (base === null) return null;
 	const common = `${CODEX_HEADER}${base.trimEnd()}\n`;
 	if (id === NONE || !knownStyle(ctx, id)) return common;
+	return `${common}\n${styleSection(ctx, id)}`;
+}
+
+/** 見出しと注意書きを付けた口調の本文。 */
+function styleSection(ctx: Context, id: string): string {
 	const style = readFileSync(styleFilePath(ctx, id), "utf8");
 	const body = splitFrontmatter(style).body.join("\n").trim();
-	return [common, STYLE_HEADING, "", STYLE_NOTE, "", body, ""].join("\n");
+	return [STYLE_HEADING, "", STYLE_NOTE, "", body, ""].join("\n");
 }
 
 /** 既存の dotcodex リンクと dotagents の生成物だけを置換する。 */
@@ -285,6 +290,21 @@ function renderCodexStyle(ctx: Context, id: string, report: Reporter): void {
 	writeStyleFile(path, text, report);
 }
 
+/**
+ * 選択中の口調で Grok の口調ルールを作り直す。none なら消す。Grok を導入していないホストでは何もしない。
+ * 共通指示・rules・スキルは Grok が ~/.claude と ~/.agents から直接読むため、二重に読ませないようここでは配らない。
+ */
+function renderGrokStyle(ctx: Context, id: string, report: Reporter): void {
+	const grokHome = join(ctx.home, ".grok");
+	if (!existsSync(grokHome)) return;
+	const path = join(grokHome, "rules", STYLE_RULE_FILENAME);
+	if (id === NONE || !knownStyle(ctx, id)) {
+		removeStyleFile(path, report);
+		return;
+	}
+	writeStyleFile(path, styleSection(ctx, id), report);
+}
+
 /** sync の手順 5。styles.json が無ければ警告して飛ばす。 */
 export function syncStyle(ctx: Context, report: Reporter): void {
 	const config = loadStylesConfig(ctx);
@@ -293,11 +313,13 @@ export function syncStyle(ctx: Context, report: Reporter): void {
 			`${join(ctx.root, "styles.json")} が無いため口調の生成を飛ばす`,
 		);
 		renderCodexStyle(ctx, NONE, report);
+		renderGrokStyle(ctx, NONE, report);
 		return;
 	}
 	const id = currentStyleId(ctx, config);
 	renderAgyStyle(ctx, config, id, report);
 	renderCodexStyle(ctx, id, report);
+	renderGrokStyle(ctx, id, report);
 }
 
 // ---- サブコマンド ----
@@ -365,6 +387,7 @@ function styleUse(ctx: Context, id: string): number {
 	const report = new Reporter();
 	renderAgyStyle(ctx, config, id, report);
 	renderCodexStyle(ctx, id, report);
+	renderGrokStyle(ctx, id, report);
 	setClaudeOutputStyle(ctx, claudeOutputStyle(ctx, id));
 	return 0;
 }
